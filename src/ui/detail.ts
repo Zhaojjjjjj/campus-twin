@@ -22,7 +22,7 @@ const ASSET_ICON: Record<AssetType, IconName> = {
 const METRIC_UNIT: Record<string, string> = {
   '温度': '°C', '湿度': '%', 'CO2': 'ppm', 'CO₂': 'ppm', '载荷': '%', '楼层': 'F'
 };
-const INTERNAL_META = new Set(['floorH', 'floors', '编号']);
+const INTERNAL_META = new Set(['floorH', 'floors']);
 
 const formatMetric = (label: string, value: unknown): string => {
   const text = String(value);
@@ -63,6 +63,7 @@ export function renderDetail(
   const statusIcon: IconName = status === 'online' ? 'check' : status === 'warning' || status === 'alarm' ? 'warning' : 'clock';
   const stateRows: string[] = [];
   const feedbackText = el.dataset.detailFeedback ?? '';
+  const feedbackKind = el.dataset.detailFeedbackKind ?? 'status';
   const updated = formatUpdated(state?.ts);
   const actionDisabled = !state || state.status === 'offline' || sourceLabel === '未连接';
   if (state?.on !== undefined) {
@@ -76,8 +77,9 @@ export function renderDetail(
     stateRows.push(row('使用状态', state.occupied ? '使用中' : '空闲', true));
   }
   const metaRows = Object.entries(info.meta ?? {})
-    .filter(([label]) => !INTERNAL_META.has(label))
+    .filter(([label, value]) => !INTERNAL_META.has(label) && !(label === '编号' && String(value) === info.id))
     .map(([label, value]) => row(label, value));
+  if (info.name.length > 24) metaRows.unshift(row('设备名称', info.name));
   const metricRows = Object.entries(state?.metrics ?? {})
     .map(([label, value]) => row(label, formatMetric(label, value), true, 'd-metric-row'));
   const location = [info.buildingName, floorLabel(info.floorIdx), info.roomName].filter(Boolean).join(' · ');
@@ -95,7 +97,7 @@ export function renderDetail(
   el.innerHTML = `
     <div class="d-head">
       <span class="d-type-icon">${icon(typeIcon)}</span>
-      <div class="d-heading"><p class="d-type">${escapeHtml(ASSET_TYPE_NAME[info.type] ?? '设备')}</p><h2>${escapeHtml(info.name)}</h2></div>
+      <div class="d-heading"><p class="d-type">${escapeHtml(ASSET_TYPE_NAME[info.type] ?? '设备')}</p><h2 title="${escapeHtml(info.name)}">${escapeHtml(info.name)}</h2></div>
       <button type="button" class="icon-btn d-close" aria-label="关闭设备详情" title="关闭设备详情">${icon('close')}</button>
     </div>
     <div class="d-context">
@@ -113,7 +115,7 @@ export function renderDetail(
       ${metricRows.length ? `<section class="d-section" aria-label="运行参数"><h3>运行参数</h3><dl>${metricRows.join('')}</dl></section>` : ''}
       ${metaRows.length ? `<details class="d-meta-details"${metaOpen ? ' open' : ''}><summary class="d-meta-summary"><span>设备档案</span><span class="d-meta-hint">${metaRows.length} 项</span></summary><dl>${metaRows.join('')}</dl></details>` : '<p class="empty-state">暂无补充参数</p>'}
     </div>
-    ${buttons.length ? `<section class="d-action-section" aria-label="设备操作"><div class="d-action-heading"><h3>设备操作</h3><span class="d-action-note">${escapeHtml(actionNote)}</span></div><div class="d-actions${info.type === 'elevator' ? ' elevator-actions' : ''}">${buttons.map((button, index) => `<button type="button" class="btn ${button.kind === 'primary' || button.kind === 'warn' ? button.kind : ''}" data-act="${index}"${actionDisabled ? ' disabled aria-disabled="true"' : ''}>${escapeHtml(button.label)}</button>`).join('')}</div><p class="d-action-feedback" role="alert"${feedbackText ? '' : ' hidden'}>${escapeHtml(feedbackText)}</p></section>` : ''}
+      ${buttons.length ? `<section class="d-action-section" aria-label="设备操作"><div class="d-action-heading"><h3>设备操作</h3><span class="d-action-note">${escapeHtml(actionNote)}</span></div><div class="d-actions${info.type === 'elevator' ? ' elevator-actions' : ''}">${buttons.map((button, index) => `<button type="button" class="btn ${button.kind === 'primary' || button.kind === 'warn' ? button.kind : ''}" data-act="${index}"${actionDisabled ? ' disabled aria-disabled="true"' : ''}>${escapeHtml(button.label)}</button>`).join('')}</div><p class="d-action-feedback${feedbackKind === 'error' ? ' is-error' : ''}" role="${feedbackKind === 'error' ? 'alert' : 'status'}" aria-live="${feedbackKind === 'error' ? 'assertive' : 'polite'}"${feedbackText ? '' : ' hidden'}>${escapeHtml(feedbackText)}</p></section>` : ''}
   `;
 
   el.querySelector<HTMLButtonElement>('.d-close')!.addEventListener('click', onClose);
@@ -130,8 +132,12 @@ export function renderDetail(
       const feedback = el.querySelector<HTMLElement>('.d-action-feedback');
       const message = `已调用：${action.label}`;
       el.dataset.detailFeedback = message;
+      el.dataset.detailFeedbackKind = 'status';
       if (feedback) {
         feedback.textContent = message;
+        feedback.classList.remove('is-error');
+        feedback.setAttribute('role', 'status');
+        feedback.setAttribute('aria-live', 'polite');
         feedback.hidden = false;
       }
       button.disabled = true;
@@ -141,9 +147,13 @@ export function renderDetail(
       } catch (error) {
         const errorMessage = error instanceof Error ? `操作未完成：${error.message}` : '操作未完成，请重试。';
         el.dataset.detailFeedback = errorMessage;
+        el.dataset.detailFeedbackKind = 'error';
         const currentFeedback = el.querySelector<HTMLElement>('.d-action-feedback');
         if (currentFeedback) {
           currentFeedback.textContent = errorMessage;
+          currentFeedback.classList.add('is-error');
+          currentFeedback.setAttribute('role', 'alert');
+          currentFeedback.setAttribute('aria-live', 'assertive');
           currentFeedback.hidden = false;
         }
       } finally {

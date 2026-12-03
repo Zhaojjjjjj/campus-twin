@@ -55,8 +55,9 @@ test('实际点击灯具后可阅读长档案，同时操作和关闭始终可�
   await panel.locator('.d-actions .btn').click();
   await expect.poll(() => page.evaluate(() => window.__twin.store.getState('A-F3-L1')?.on)).toBe(!before);
   await expect(panel.locator('.d-action-feedback')).toContainText('已调用');
+  await expect(panel.locator('.d-action-feedback')).toHaveAttribute('role', 'status');
+  await expect(panel.locator('.d-action-feedback')).toHaveAttribute('aria-live', 'polite');
 });
-
 test('环境指标有单位，来源和更新时间与实际状态一致', async ({ page }) => {
   await ready(page);
   await page.evaluate(() => window.__twin.showAssetDetail('A-F3-SE-1'));
@@ -155,6 +156,9 @@ test('命令异常保持可读，后续状态刷新不会抹掉错误或移走�
   await page.evaluate(() => (window.__twin.store as WritableStore).setState('A-F3-L1', { on: false }));
   await expect(page.locator('.d-action-feedback')).toContainText('连接已断开');
   await expect(page.locator('.d-actions .btn')).toBeFocused();
+  await expect(page.locator('.d-action-feedback')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('.d-action-feedback')).toHaveAttribute('aria-live', 'assertive');
+  await expect(page.locator('.d-action-feedback')).toHaveClass(/is-error/);
 });
 
 test('手机触摸设备后操作可见，保留楼层导航，关闭恢复场景时间', async ({ browser }) => {
@@ -183,6 +187,7 @@ test('手机触摸设备后操作可见，保留楼层导航，关闭恢复场�
     for (const selector of ['.d-close', '.d-actions .btn']) {
       const b = await page.locator(selector).boundingBox();
       expect(b!.height).toBeGreaterThanOrEqual(44);
+      expect(b!.width).toBeGreaterThanOrEqual(44);
       expect(await page.locator(selector).evaluate(el => {
         const r = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
@@ -258,4 +263,41 @@ test('超矮屏电梯目标横向可浏览，固定操作区不被屏幕裁切',
     const r = el.getBoundingClientRect(), p = document.querySelector('#detail')!.getBoundingClientRect();
     return r.left >= p.left && r.right <= p.right;
   })).toBe(true);
+});
+
+test('手机电梯调用后仍有可读参数区，回执和操作不越界', async ({ page }) => {
+  for (const height of [844, 568]) {
+    await page.setViewportSize({ width: 390, height });
+    await ready(page);
+    await page.evaluate(() => { window.__twin.enterBuilding('A'); window.__twin.enterFloor(2); window.__twin.showAssetDetail('A-EL1'); });
+    await page.locator('.elevator-actions .btn').nth(2).click();
+    await expect(page.locator('.d-action-feedback')).toContainText('已调用：3F');
+    const bounds = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+      return { body: rect('.d-scroll'), actions: rect('.d-action-section'), panel: rect('#detail'), floor: rect('#floor-dock') };
+    });
+    expect(bounds.body.height).toBeGreaterThanOrEqual(height === 844 ? 96 : 80);
+    expect(bounds.actions.bottom).toBeLessThanOrEqual(bounds.panel.bottom);
+    expect(bounds.panel.bottom).toBeLessThanOrEqual(bounds.floor.top);
+  }
+});
+
+test('手机超长名称不挤掉操作，完整名称可在档案中查看', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 568 });
+  await ready(page);
+  const name = '研发团队照明分区设备'.repeat(10);
+  await page.evaluate(name => {
+    window.__twin.enterBuilding('A'); window.__twin.enterFloor(2);
+    window.__twin.store.assets.get('A-F3-L1')!.name = name;
+    window.__twin.showAssetDetail('A-F3-L1');
+  }, name);
+  const bounds = await page.evaluate(() => {
+    const rect = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+    return { head: rect('.d-head'), body: rect('.d-scroll'), actions: rect('.d-action-section'), panel: rect('#detail') };
+  });
+  expect(bounds.head.height).toBeLessThanOrEqual(68);
+  expect(bounds.body.height).toBeGreaterThanOrEqual(80);
+  expect(bounds.actions.bottom).toBeLessThanOrEqual(bounds.panel.bottom);
+  await page.locator('.d-meta-summary').click();
+  await expect(page.locator('.d-meta-details .kv', { hasText: '设备名称' }).locator('dd')).toHaveText(name);
 });

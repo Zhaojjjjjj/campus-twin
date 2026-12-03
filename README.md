@@ -41,6 +41,10 @@
 | 电梯 | 楼层召唤、轿厢移动与门状态联动 |
 | 环境传感器 | 温度、湿度、CO₂ 指标 |
 
+设备详情固定保留标题、关闭和操作区，状态 / 参数 / 档案在中间独立滚动。来源、更新时间及温湿度 / CO₂ / 电梯参数单位随实际状态显示；档案展开、阅读位置和键盘焦点在状态更新后保留，切换设备后重置。手机端收紧楼层栏，电梯调用后仍保留参数阅读区；超长名称最多显示两行，完整名称可在档案中查看。
+
+未同步、离线或未绑定数据源时停用操作并说明原因。普通调用回执与错误提示使用不同样式和播报语义；“已调用”仅表示已调用现有命令处理函数，不代表生产设备执行成功。关闭详情或按 `Esc` 可返回空间浏览。
+
 当前按实际模型注册 **2,117 个交互资产 ID**：164 工位、1,042 灯具、607 消防设备、138 门、8 电梯、60 摄像头、98 环境传感器。消防设备包括 367 烟感，以及消火栓、报警按钮、灭火器、疏散指示各 60 件。
 
 另有 **143 个服务器机柜、98 个房间、1,107 条陈设占位记录**。机柜不计为交互资产；占位记录包含地毯、标线等非阻挡元素，也不等于单件产品或设备数量。旧版演示稿的 2,895 数值保留为历史版本，不代表当前模型。
@@ -74,9 +78,21 @@ PATH=/usr/local/bin:$PATH npm run dev
 npm test
 ```
 
-测试默认使用本机 Chrome，当前 **45 项检查**覆盖：四栋建筑真实点击与重复进入、手机触摸入口、正常相机动画与双击、20 层独立布局和取景、98 个房间的占地 / 门口 / 通道、家具实体与材质合批、工位椅轮 / 网背 / 穿线孔、机柜构造、逐层灯具拾取和门动画、电梯轿厢与厅门联动、消火栓开门后的真实空腔，以及昼夜、消防演练和远景深度精度。
+测试默认使用本机 Chrome，当前园区 **58 项检查**覆盖：四栋建筑真实点击与重复进入、手机触摸入口、正常相机动画与双击、20 层独立布局和取景、98 个房间的占地 / 门口 / 通道、家具实体与材质合批、工位椅轮 / 网背 / 穿线孔、机柜构造、逐层灯具拾取和门动画、电梯轿厢与厅门联动、消火栓开门后的真实空腔，以及昼夜、消防演练和远景深度精度。其中详情专项 13 项覆盖实际拾取、控制、数据单位、异常状态、阅读 / 焦点保留、超长名称及手机尺寸回归。仓库另有 Tidewalk 演示测试，不计入园区检查数。
 
-完整回归可运行 `npx playwright test --timeout=45000 --reporter=line`。仅在需要软件渲染时设置 `TWIN_SOFTWARE_RENDERER=1`；该模式可能明显较慢。
+完整回归可运行 `npx playwright test --timeout=45000 --reporter=line`；详情专项为 `npx playwright test tests/asset-detail.spec.ts --timeout=45000`。仅在需要软件渲染时设置 `TWIN_SOFTWARE_RENDERER=1`；该模式可能明显较慢。
+
+园区回归使用显式文件列表，避免收集其他演示的测试文件：
+
+```bash
+npx playwright test \
+  tests/asset-detail.spec.ts tests/building-entry.spec.ts \
+  tests/furniture-products.spec.ts tests/geometry.spec.ts \
+  tests/interior-furniture.spec.ts tests/interior-interactions.spec.ts \
+  tests/interior-plan.spec.ts tests/interiors.spec.ts tests/redesign.spec.ts \
+  tests/scene-polish.spec.ts tests/workstation-products.spec.ts \
+  --timeout=45000 --reporter=line
+```
 
 测试截图和中间产物写入 `PI_SCRATCH_DIR`；没有该环境变量时使用系统临时目录，不污染源码目录。
 
@@ -127,4 +143,4 @@ REST 模式使用 `GET {restUrl}/snapshot` 获取 `states`，命令经 `POST {re
 
 `PRODUCT.md` 记录用户与产品边界，`DESIGN.md` 记录新版视觉语言。
 实施计划位于 `docs/plans/2026-11-18-campus-redesign.md`。
-本轮室内与入口验证记录见 `docs/qa/2026-11-27-interiors-products-entry.md`。历史演示稿位于 `presentation/`，本轮未替换其截图或统计。
+室内与入口验证记录见 `docs/qa/2026-11-27-interiors-products-entry.md`，设备详情验证见 `docs/qa/2026-12-03-asset-inspector.md`。历史演示稿位于 `presentation/`，本轮未替换其截图或统计。
