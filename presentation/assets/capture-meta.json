@@ -1,0 +1,229 @@
+{
+  "total": 2895,
+  "counts": {
+    "elevator": 8,
+    "door": 256,
+    "sensor": 216,
+    "desk": 954,
+    "light": 673,
+    "smokeDetector": 498,
+    "fireExtinguisher": 50,
+    "hydrant": 60,
+    "alarmPoint": 60,
+    "exitSign": 60,
+    "cctv": 60
+  },
+  "source": "模拟数据",
+  "buildings": [
+    {
+      "id": "A",
+      "name": "A座 · 研发中心",
+      "desc": "开放式办公 / 会议室",
+      "x": -52,
+      "z": -26,
+      "w": 44,
+      "d": 24,
+      "floors": 8,
+      "floorH": 3.8,
+      "kind": "office"
+    },
+    {
+      "id": "B",
+      "name": "B座 · 数据中心",
+      "desc": "机房 / NOC 监控",
+      "x": 38,
+      "z": -44,
+      "w": 36,
+      "d": 28,
+      "floors": 4,
+      "floorH": 4.6,
+      "kind": "datacenter"
+    },
+    {
+      "id": "C",
+      "name": "C座 · 综合办公",
+      "desc": "办公 / 休息区",
+      "x": 30,
+      "z": 32,
+      "w": 32,
+      "d": 22,
+      "floors": 6,
+      "floorH": 3.6,
+      "kind": "lab"
+    },
+    {
+      "id": "D",
+      "name": "D座 · 会议中心",
+      "desc": "大报告厅 / 多功能厅",
+      "x": -46,
+      "z": 44,
+      "w": 48,
+      "d": 28,
+      "floors": 2,
+      "floorH": 5.2,
+      "kind": "hall"
+    }
+  ],
+  "logo": "<svg class=\"brand-mark\" viewBox=\"0 0 36 36\" fill=\"none\" aria-hidden=\"true\" focusable=\"false\" stroke=\"none\" xmlns=\"http://www.w3.org/2000/svg\" width=\"512\" height=\"512\"><rect width=\"36\" height=\"36\" rx=\"9\" fill=\"#21533d\" stroke=\"none\"></rect><path d=\"M8 26V13l10-5 10 5v13M8 13l10 5 10-5M18 18v10M12 18v8M24 18v8\" stroke=\"#fcfbf7\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"></path></svg>",
+  "inverseLogo": "<svg class=\"brand-mark\" viewBox=\"0 0 36 36\" fill=\"none\" aria-hidden=\"true\" focusable=\"false\" stroke=\"none\" xmlns=\"http://www.w3.org/2000/svg\" width=\"512\" height=\"512\"><rect width=\"36\" height=\"36\" rx=\"9\" fill=\"#fcfbf7\" stroke=\"none\"></rect><path d=\"M8 26V13l10-5 10 5v13M8 13l10 5 10-5M18 18v10M12 18v8M24 18v8\" stroke=\"#21533d\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"></path></svg>",
+  "accent": "#21533d",
+  "surface": "#fcfbf7",
+  "animationCapture": "展开素材使用现有场景更新函数推进到稳定动画帧，不改模型数据。",
+  "capturedAt": "2026-11-19T04:05:05.465Z",
+  "captures": [
+    {
+      "file": "overview-ui.jpg",
+      "description": "当前版本日间园区总览",
+      "context": {
+        "mode": "campus",
+        "floorIdx": -1,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "building-ui.jpg",
+      "description": "A座建筑视图与楼层入口",
+      "context": {
+        "mode": "building",
+        "buildingId": "A",
+        "floorIdx": -1,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "exploded-ui.jpg",
+      "description": "A座楼层展开视图",
+      "context": {
+        "mode": "building",
+        "buildingId": "A",
+        "floorIdx": -1,
+        "view": "perspective",
+        "exploded": true
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "floor-ui.jpg",
+      "description": "A座3F单层剖面",
+      "context": {
+        "mode": "floor",
+        "buildingId": "A",
+        "floorIdx": 2,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "device-on-ui.jpg",
+      "description": "照明设备档案与开启状态（模拟）",
+      "context": {
+        "mode": "floor",
+        "buildingId": "A",
+        "floorIdx": 2,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "device-off-ui.jpg",
+      "description": "照明指令执行后的关闭状态（模拟）",
+      "context": {
+        "mode": "floor",
+        "buildingId": "A",
+        "floorIdx": 2,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "fire-drill-ui.jpg",
+      "description": "模拟消防演练与联动提示",
+      "context": {
+        "mode": "floor",
+        "buildingId": "A",
+        "floorIdx": 2,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "elevator-ui.jpg",
+      "description": "电梯状态档案与楼层召唤入口（模拟）",
+      "context": {
+        "mode": "floor",
+        "buildingId": "A",
+        "floorIdx": 2,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "night-ui.jpg",
+      "description": "园区夜景与场景时间工具",
+      "context": {
+        "mode": "campus",
+        "floorIdx": -1,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "overview-hero.jpg",
+      "description": "从真实运行场景取得的无HUD日间模型素材",
+      "context": {
+        "mode": "campus",
+        "floorIdx": -1,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "night-hero.jpg",
+      "description": "从真实运行场景取得的无HUD夜景模型素材",
+      "context": {
+        "mode": "campus",
+        "floorIdx": -1,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    },
+    {
+      "file": "floor-hero.jpg",
+      "description": "从真实运行场景取得的无HUD楼层模型素材",
+      "context": {
+        "mode": "floor",
+        "buildingId": "A",
+        "floorIdx": 2,
+        "view": "perspective",
+        "exploded": false
+      },
+      "width": 3840,
+      "height": 2160
+    }
+  ],
+  "scriptErrors": [],
+  "presentationRetouch": "界面隐藏性能数字，hero隐藏HUD；操作状态来自项目现有模拟指令，未伪造模型或外接真实设备。"
+}

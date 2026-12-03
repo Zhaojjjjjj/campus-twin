@@ -3,14 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>园区数字孪生平台</title>
+    <meta name="theme-color" content="#f8f8f1" />
+    <title>智谷科创园 · 建筑沙盘工作台</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <div id="app">
-      <canvas id="scene"></canvas>
+      <main id="viewport" aria-label="园区三维空间">
+        <canvas id="scene" aria-label="可旋转、缩放与选择设备的园区三维模型"></canvas>
+      </main>
       <div id="ui"></div>
-      <div id="webgl-error" hidden>
+      <div id="webgl-error" role="alert" hidden>
         <h2>无法创建 WebGL 上下文</h2>
         <p>请更换支持 WebGL 的现代浏览器（Chrome / Edge / Safari）后重试。</p>
       </div>

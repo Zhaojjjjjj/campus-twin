@@ -14,9 +14,9 @@ export interface LabelOpts {
 export function makeLabel(text: string, opts: LabelOpts = {}): THREE.Sprite {
   const {
     height = 3,
-    fg = '#dff3ff',
-    bg = 'rgba(8, 24, 40, 0.78)',
-    border = 'rgba(0, 212, 255, 0.5)',
+    fg = '#3c5346',
+    bg = 'rgba(248, 248, 238, 0.94)',
+    border = 'rgba(97, 126, 104, 0.26)',
     fontPx = 42,
     bold = true
   } = opts;
@@ -50,7 +50,7 @@ export function makeLabel(text: string, opts: LabelOpts = {}): THREE.Sprite {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set((height * w) / h, height, 1);
   sprite.renderOrder = 10;

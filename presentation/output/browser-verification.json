@@ -1,0 +1,116 @@
+{
+  "passed": true,
+  "slides": [
+    {
+      "slide": 1,
+      "file": "01-cover.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 2,
+      "file": "02-purpose.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 3,
+      "file": "03-campus.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 4,
+      "file": "04-spatial-path.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 5,
+      "file": "05-building-floors.html",
+      "textMatches": true,
+      "imageCount": 3,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 6,
+      "file": "06-floor-assets.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 7,
+      "file": "07-device-state.html",
+      "textMatches": true,
+      "imageCount": 3,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 8,
+      "file": "08-device-animation.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 9,
+      "file": "09-fire-drill.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 10,
+      "file": "10-views-time.html",
+      "textMatches": true,
+      "imageCount": 3,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 11,
+      "file": "11-architecture.html",
+      "textMatches": true,
+      "imageCount": 4,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 12,
+      "file": "12-boundaries.html",
+      "textMatches": true,
+      "imageCount": 1,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 13,
+      "file": "13-rollout.html",
+      "textMatches": true,
+      "imageCount": 1,
+      "imageRatiosMatch": true
+    },
+    {
+      "slide": 14,
+      "file": "14-summary.html",
+      "textMatches": true,
+      "imageCount": 2,
+      "imageRatiosMatch": true
+    }
+  ],
+  "startButton": true,
+  "keyboardNavigation": true,
+  "endBoundaries": true,
+  "refreshRestoresPosition": true,
+  "localStorageRestoresPosition": true,
+  "overviewCardClick": true,
+  "mobileLetterbox": {
+    "x": 0,
+    "y": 312.3125,
+    "width": 390,
+    "height": 219.375
+  },
+  "scriptErrors": []
+}

@@ -1,0 +1,176 @@
+{
+  "passed": true,
+  "pptxSlides": 14,
+  "pptxNotes": 14,
+  "pdfPages": 14,
+  "sizePt": [
+    960,
+    540
+  ],
+  "editableTextBoxes": 156,
+  "pictures": 31,
+  "suggestedSpeechSeconds": 760,
+  "applicationFilesChecked": 24,
+  "applicationFilesChanged": [],
+  "fileSizes": {
+    "pptxBytes": 4637228,
+    "pdfBytes": 5352140
+  },
+  "slides": [
+    {
+      "slide": 1,
+      "file": "01-cover.html",
+      "editableTextBoxes": 6,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 2,
+      "file": "02-purpose.html",
+      "editableTextBoxes": 10,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 13.5,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 3,
+      "file": "03-campus.html",
+      "editableTextBoxes": 12,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 13.5,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 4,
+      "file": "04-spatial-path.html",
+      "editableTextBoxes": 12,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 13.5,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 5,
+      "file": "05-building-floors.html",
+      "editableTextBoxes": 7,
+      "pictures": 3,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 6,
+      "file": "06-floor-assets.html",
+      "editableTextBoxes": 11,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 13.5,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 7,
+      "file": "07-device-state.html",
+      "editableTextBoxes": 17,
+      "pictures": 3,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 8,
+      "file": "08-device-animation.html",
+      "editableTextBoxes": 10,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 13.5,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 9,
+      "file": "09-fire-drill.html",
+      "editableTextBoxes": 11,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 10,
+      "file": "10-views-time.html",
+      "editableTextBoxes": 7,
+      "pictures": 3,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 11,
+      "file": "11-architecture.html",
+      "editableTextBoxes": 17,
+      "pictures": 4,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 13.5,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 12,
+      "file": "12-boundaries.html",
+      "editableTextBoxes": 15,
+      "pictures": 1,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 13,
+      "file": "13-rollout.html",
+      "editableTextBoxes": 14,
+      "pictures": 1,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    },
+    {
+      "slide": 14,
+      "file": "14-summary.html",
+      "editableTextBoxes": 7,
+      "pictures": 2,
+      "nativeTextMatchesHtml": true,
+      "speakerNotesMatch": true,
+      "minFontPt": 12.0,
+      "objectsOutsideSlide": [],
+      "pdfSearchableTextMatches": true
+    }
+  ],
+  "errors": []
+}

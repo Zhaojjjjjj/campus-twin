@@ -1,384 +1,365 @@
-/**
- * 主入口：装配园区世界、绑定数据源、连接 HUD 与交互。
- */
+/** 装配建筑沙盘、设备状态与空间工作台。数据协议和资产 ID 保持兼容。 */
 import * as THREE from 'three';
-import { createEngine, type Engine } from './core/engine';
-import { initPicking, type Pick } from './core/interact';
-import { tween } from './core/tween';
+import { createEngine } from './core/engine';
+import { initPicking } from './core/interact';
 import { CAMPUS, DATA_SOURCE } from './config/campus';
 import { buildCampus } from './world/campus';
 import { buildBuilding, type BuildingBuild } from './world/building';
+import type { PropHandle } from './world/props';
 import { store } from './data/store';
 import { MockTwinSource } from './data/mockSource';
 import { RestTwinSource, WsTwinSource } from './data/remoteSource';
 import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState } from './data/types';
-import type { PropHandle } from './world/props';
-import { createHud, type Hud } from './ui/hud';
+import { createHud } from './ui/hud';
 import { renderDetail, type DetailButton } from './ui/detail';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
-
-let engine: Engine;
-try {
-  engine = createEngine(canvas);
-} catch (err) {
-  console.error(err);
-  (document.getElementById('webgl-error') as HTMLElement).hidden = false;
-  throw err;
-}
-
-// ---------- 世界 ----------
+const engine = (() => {
+  try { return createEngine(canvas); }
+  catch (error) {
+    (document.getElementById('webgl-error') as HTMLElement).hidden = false;
+    console.error('无法创建园区三维场景', error);
+    throw error;
+  }
+})();
 const campus = buildCampus();
 engine.scene.add(campus.group);
-const buildings: BuildingBuild[] = CAMPUS.buildings.map((cfg) => buildBuilding(cfg));
-buildings.forEach((b) => engine.scene.add(b.group));
-
-// ---------- 资产注册 ----------
+const buildings = CAMPUS.buildings.map(buildBuilding);
 const handles = new Map<string, PropHandle>();
-for (const b of buildings) {
-  for (const f of b.floors) {
-    for (const a of f.assets) {
-      store.register(a.info);
-      if (a.handle) handles.set(a.info.id, a.handle);
-      const instPicks = f.instPicks;
-      void instPicks;
-      store.on(a.info.id, (s) => b.applyState(a.info.id, s));
+for (const building of buildings) {
+  engine.scene.add(building.group);
+  for (const floor of building.floors) {
+    for (const asset of floor.assets) {
+      store.register(asset.info, { status: 'online' });
+      if (asset.handle) handles.set(asset.info.id, asset.handle);
+      store.on(asset.info.id, state => building.applyState(asset.info.id, state));
+    }
+    for (const pick of floor.instPicks) {
+      pick.mesh.userData.pick = { kind: 'asset', id: '', resolve: pick.resolve };
     }
   }
 }
 
-// ---------- 数据源 ----------
-const src =
-  DATA_SOURCE.mode === 'ws' && DATA_SOURCE.wsUrl
-    ? new WsTwinSource(DATA_SOURCE.wsUrl)
-    : DATA_SOURCE.mode === 'rest' && DATA_SOURCE.restUrl
-      ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs)
-      : new MockTwinSource();
-store.bindSource(src);
-src.start();
-
-// ---------- HUD ----------
-let explodeOn = false;
 let mode: 'campus' | 'building' | 'floor' = 'campus';
-let curBld: BuildingBuild | null = null;
-let curFloorIdx = -1;
+let currentBuilding: BuildingBuild | null = null;
+let currentFloor = -1;
+let view: 'perspective' | 'top' = 'perspective';
+let exploded = false;
 let selectedId: string | null = null;
-let detailUnsub: (() => void) | null = null;
+let unsubscribeDetail: (() => void) | null = null;
+let hoverBuildingId: string | null = null;
+let lastBuildingNavigation = -Infinity;
+const selection = new THREE.Box3Helper(new THREE.Box3(), 0x678b69);
+selection.name = 'asset-selection';
+selection.visible = false;
+engine.scene.add(selection);
 
-const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+function formatTime(hour: number) {
+  const minutes = Math.round(hour * 60) % 1440;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
 
-const hud: Hud = createHud(document.getElementById('ui') as HTMLElement, {
-  onBuilding(id) {
-    enterBuilding(id);
-  },
-  onFloor(idx) {
-    if (!curBld) return;
-    if (mode === 'floor') {
-      if (idx !== curFloorIdx) enterFloor(idx);
-    } else {
-      enterFloor(idx);
-    }
-  },
-  onHome() {
-    goCampus();
-  },
-  onBuildingLevel() {
-    goBuildingLevel();
-  },
-  onAlarm() {
-    store.injectAlarm(!store.alarmActive);
-  },
-  onExplode() {
-    explodeOn = !explodeOn;
-    curBld?.setExplodeTarget(explodeOn ? 1 : 0);
-  },
-  onTime(h) {
-    engine.setTimeOfDay(h);
-    hud.setClock(fmtH(h));
+const hud = createHud(document.getElementById('ui') as HTMLElement, {
+  onBuilding: openBuilding,
+  onFloor: enterFloor,
+  onHome: goCampus,
+  onBuildingLevel: goBuildingLevel,
+  onAlarm: () => store.injectAlarm(!store.alarmActive),
+  onExplode: toggleExploded,
+  onTime(hour) { engine.setTimeOfDay(hour); hud.setClock(formatTime(hour)); },
+  onView(next) { view = next; hud.setView(next); resetView(); },
+  onReset() { view = 'perspective'; hud.setView(view); resetView(); },
+  onZoom(factor) {
+    const target = engine.controls.target.clone();
+    const offset = engine.camera.position.clone().sub(target);
+    const distance = THREE.MathUtils.clamp(offset.length() * factor, engine.controls.minDistance, engine.controls.maxDistance);
+    engine.flyTo(target.clone().add(offset.normalize().multiplyScalar(distance)), target, 0.35);
   }
 });
-hud.setBuildings(
-  CAMPUS.buildings.map((b) => ({ id: b.id, name: b.name, desc: b.desc, floors: b.floors }))
-);
+hud.setBuildings(CAMPUS.buildings.map(b => ({ id: b.id, name: b.name, desc: b.desc, floors: b.floors })));
 hud.setContext('campus');
-hud.setSource(store.sourceLabel);
+hud.setView('perspective');
 hud.setClock('10:00');
+store.onLog(text => hud.pushLog(text));
+store.onAlarm(on => hud.alarm(on));
+const source = DATA_SOURCE.mode === 'ws' && DATA_SOURCE.wsUrl
+  ? new WsTwinSource(DATA_SOURCE.wsUrl)
+  : DATA_SOURCE.mode === 'rest' && DATA_SOURCE.restUrl
+    ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs)
+    : new MockTwinSource();
+store.bindSource(source);
+source.start();
+hud.setSource(store.sourceLabel);
+window.addEventListener('pagehide', () => source.stop());
 
-const fmtH = (h: number) =>
-  `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
-
-store.onLog((t) => hud.pushLog(t));
-store.onAlarm((on) => hud.alarm(on));
-
-// ---------- 视图切换 ----------
-function flyCampus(): void {
-  engine.flyTo(v3(120, 95, 150), v3(0, 8, 0), 1.8);
+// 构图以真实可见包围盒和视口比例为准，不把模型裁在窗口边缘。
+function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[]) {
+  const center = box.getCenter(new THREE.Vector3());
+  const direction = view === 'top' ? new THREE.Vector3(0, 1, 0.002) : mode === 'floor' ? new THREE.Vector3(-0.9, 1.65, 1.25) : new THREE.Vector3(1.05, 1.25, 1.3);
+  direction.normalize();
+  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), direction).normalize();
+  const up = new THREE.Vector3().crossVectors(direction, right).normalize();
+  const tan = Math.tan(THREE.MathUtils.degToRad(engine.camera.fov / 2));
+  const aspect = Math.max(0.35, engine.camera.aspect);
+  const fraction = mode === 'campus' ? 0.90 : 0.8;
+  const points = samples ?? [];
+  if (!samples) for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) points.push(new THREE.Vector3(x, y, z));
+  let distance = 20;
+  for (const point of points) {
+    const corner = point.clone().sub(center);
+    const depth = corner.dot(direction);
+    distance = Math.max(distance,
+      depth + Math.abs(corner.dot(right)) / (tan * aspect * fraction),
+      depth + Math.abs(corner.dot(up)) / (tan * fraction));
+  }
+  engine.flyTo(center.clone().add(direction.multiplyScalar(distance * 1.04)), center, duration);
 }
-function flyBuilding(b: BuildingBuild): void {
-  const c = b.cfg;
-  const H = c.floors * c.floorH;
-  engine.flyTo(
-    v3(c.x + c.w * 0.75 + 16, H * 0.85 + 20, c.z + c.d / 2 + 42),
-    v3(c.x, H * 0.42, c.z),
-    1.6
-  );
-}
-function flyFloor(b: BuildingBuild, idx: number): void {
-  const c = b.cfg;
-  const y = idx * c.floorH;
-  // 单层剖面视角：吊顶已隐藏，从南上方俯瞰整层布局
-  engine.flyTo(
-    v3(c.x + c.w * 0.42, y + c.floorH * 4.2, c.z + c.d * 0.62 + 6),
-    v3(c.x - c.w * 0.06, y + 0.6, c.z - c.d * 0.06),
-    1.6
-  );
+
+function resetView(duration = 1.0) {
+  engine.scene.updateMatrixWorld(true);
+  if (mode === 'floor' && currentBuilding) {
+    const b = currentBuilding.cfg;
+    const y = currentFloor * b.floorH;
+    frame(new THREE.Box3(
+      new THREE.Vector3(b.x - b.w / 2 - 1.5, y, b.z - b.d / 2 - 1.5),
+      new THREE.Vector3(b.x + b.w / 2 + 1.5, y + b.floorH, b.z + b.d / 2 + 1.5)
+    ), duration);
+  } else if (mode === 'building' && currentBuilding) {
+    const b = currentBuilding.cfg;
+    const height = b.floors * b.floorH + (exploded ? (b.floors - 1) * b.floorH : 0) + 3;
+    frame(new THREE.Box3(
+      new THREE.Vector3(b.x - b.w / 2 - 5, 0, b.z - b.d / 2 - 5),
+      new THREE.Vector3(b.x + b.w / 2 + 5, height, b.z + b.d / 2 + 5)
+    ), duration);
+  } else {
+    const points: THREE.Vector3[] = [];
+    for (const x of [-CAMPUS.width / 2 - 4, CAMPUS.width / 2 + 4]) for (const z of [-CAMPUS.depth / 2 - 4, CAMPUS.depth / 2 + 4]) points.push(new THREE.Vector3(x, -1.4, z));
+    for (const b of CAMPUS.buildings) {
+      for (const x of [b.x - b.w / 2 - 1, b.x + b.w / 2 + 1]) for (const z of [b.z - b.d / 2 - 1, b.z + b.d / 2 + 1]) for (const y of [0, b.floors * b.floorH + 5]) points.push(new THREE.Vector3(x, y, z));
+    }
+    frame(new THREE.Box3(new THREE.Vector3(-CAMPUS.width / 2 - 4, -1.4, -CAMPUS.depth / 2 - 4),
+      new THREE.Vector3(CAMPUS.width / 2 + 4, 34, CAMPUS.depth / 2 + 4)), duration, points);
+  }
 }
 
-function enterBuilding(id: string): void {
-  const b = buildings.find((x) => x.cfg.id === id);
-  if (!b) return;
-  if (curBld && curBld !== b) curBld.setMode('campus');
-  curBld = b;
-  b.setMode('building');
-  mode = 'building';
-  curFloorIdx = -1;
+function syncScene() {
+  campus.group.visible = mode === 'campus';
+  for (const b of buildings) {
+    b.group.visible = mode === 'campus' || b === currentBuilding;
+    b.setHighlighted(b.cfg.id === hoverBuildingId || b === currentBuilding);
+  }
+  hud.setContext(mode, currentBuilding?.cfg.id, currentFloor < 0 ? undefined : currentFloor);
+  hud.setExploded(exploded);
+  hud.tooltip(null);
+}
+function enterBuilding(id: string) {
+  const building = buildings.find(b => b.cfg.id === id);
+  if (!building) return;
   clearSelection();
-  hud.setContext('building', id);
-  flyBuilding(b);
+  currentBuilding?.setMode('campus');
+  currentBuilding = building;
+  currentFloor = -1;
+  mode = 'building';
+  exploded = false;
+  building.setMode('building');
+  building.setExplodeTarget(0);
+  syncScene();
+  resetView();
 }
-
-function enterFloor(idx: number): void {
-  if (!curBld) return;
-  curFloorIdx = idx;
-  curBld.setMode('floor', idx);
+function openBuilding(id: string) {
+  lastBuildingNavigation = performance.now();
+  if (mode === 'building' && currentBuilding?.cfg.id === id) enterFloor(0);
+  else enterBuilding(id);
+}
+function enterFloor(index: number) {
+  if (!currentBuilding || !Number.isInteger(index) || index < 0 || index >= currentBuilding.cfg.floors) return;
+  clearSelection();
   mode = 'floor';
-  clearSelection();
-  hud.setContext('floor', curBld.cfg.id, idx);
-  flyFloor(curBld, idx);
+  currentFloor = index;
+  exploded = false;
+  currentBuilding.setMode('floor', index);
+  syncScene();
+  resetView();
 }
-
-function goBuildingLevel(): void {
-  if (!curBld) return;
-  curBld.setMode('building');
+function goBuildingLevel() {
+  if (!currentBuilding) return;
+  clearSelection();
   mode = 'building';
-  curFloorIdx = -1;
-  clearSelection();
-  hud.setContext('building', curBld.cfg.id);
-  flyBuilding(curBld);
+  currentFloor = -1;
+  exploded = false;
+  currentBuilding.setMode('building');
+  currentBuilding.setExplodeTarget(0);
+  syncScene();
+  resetView();
 }
-
-function goCampus(): void {
-  curBld?.setMode('campus');
-  curBld = null;
+function goCampus() {
+  clearSelection();
+  currentBuilding?.setMode('campus');
+  currentBuilding = null;
+  currentFloor = -1;
   mode = 'campus';
-  curFloorIdx = -1;
-  clearSelection();
-  hud.setContext('campus');
-  flyCampus();
+  exploded = false;
+  syncScene();
+  resetView();
+}
+function toggleExploded() {
+  if (!currentBuilding || mode !== 'building') return;
+  exploded = !exploded;
+  currentBuilding.setExplodeTarget(exploded ? 1 : 0);
+  hud.setExploded(exploded);
+  resetView();
 }
 
-// ---------- 详情面板 ----------
-function clearSelection(): void {
+function clearSelection() {
   selectedId = null;
-  detailUnsub?.();
-  detailUnsub = null;
+  unsubscribeDetail?.();
+  unsubscribeDetail = null;
+  selection.visible = false;
   hud.hideDetail();
 }
-
-function detailButtons(info: AssetInfo, s: AssetState | undefined): DetailButton[] {
-  const btns: DetailButton[] = [];
-  const cmd = (c: Parameters<typeof store.command>[0]) => store.command(c);
+function detailButtons(info: AssetInfo, state: AssetState | undefined): DetailButton[] {
+  const id = info.id;
   switch (info.type) {
-    case 'light':
-      btns.push({
-        label: s?.on ? '关灯' : '开灯',
-        kind: 'primary',
-        run: () => cmd({ type: 'light.toggle', id: info.id })
-      });
-      break;
-    case 'door':
-    case 'hydrant':
-      btns.push({
-        label: s?.open ? '关闭' : '打开',
-        kind: 'primary',
-        run: () => cmd({ type: info.type === 'door' ? 'door.toggle' : 'hydrant.toggle', id: info.id })
-      });
-      break;
-    case 'fireExtinguisher':
-      btns.push({
-        label: '喷射演示',
-        kind: 'warn',
-        run: () => {
-          handles.get(info.id)?.demo?.();
-          cmd({ type: 'extinguisher.demo', id: info.id });
-        }
-      });
-      break;
-    case 'smokeDetector':
-      btns.push({
-        label: '自检测试',
-        kind: 'warn',
-        run: () => cmd({ type: 'smoke.test', id: info.id })
-      });
-      break;
-    case 'cctv':
-      btns.push({
-        label: '360° 巡航',
-        kind: 'primary',
-        run: () => handles.get(info.id)?.demo?.()
-      });
-      break;
-    case 'elevator': {
-      const bld = CAMPUS.buildings.find((b) => b.id === info.buildingId);
-      const floors = bld?.floors ?? 1;
-      for (let f = 1; f <= floors; f++) {
-        btns.push({
-          label: `${f}F`,
-          run: () => cmd({ type: 'elevator.call', id: info.id, floor: f })
-        });
-      }
-      break;
-    }
-    default:
-      break;
+    case 'light': return [{ label: state?.on ? '关灯' : '开灯', kind: 'primary', run: () => store.command({ type: 'light.toggle', id }) }];
+    case 'door': return [{ label: state?.open ? '关闭' : '打开', kind: 'primary', run: () => store.command({ type: 'door.toggle', id }) }];
+    case 'hydrant': return [{ label: state?.open ? '关闭' : '打开', kind: 'primary', run: () => store.command({ type: 'hydrant.toggle', id }) }];
+    case 'fireExtinguisher': return [{ label: '喷射演示', kind: 'warn', run() { handles.get(id)?.demo?.(); store.command({ type: 'extinguisher.demo', id }); } }];
+    case 'smokeDetector': return [{ label: '自检测试', kind: 'warn', run: () => store.command({ type: 'smoke.test', id }) }];
+    case 'cctv': return [{ label: '360° 巡航', kind: 'primary', run() { handles.get(id)?.demo?.(); store.command({ type: 'cctv.sweep', id }); } }];
+    case 'elevator': return Array.from({ length: CAMPUS.buildings.find(b => b.id === info.buildingId)?.floors ?? 1 }, (_, f) =>
+      ({ label: `${f + 1}F`, run: () => store.command({ type: 'elevator.call', id, floor: f + 1 }) }));
+    default: return [];
   }
-  return btns;
 }
-
-function showAssetDetail(id: string): void {
+function assetBounds(id: string): THREE.Box3 | null {
+  engine.scene.updateMatrixWorld(true);
+  const handle = handles.get(id);
+  if (handle) return new THREE.Box3().setFromObject(handle.object);
+  const info = store.assets.get(id);
+  const building = buildings.find(b => b.cfg.id === info?.buildingId);
+  if (!building) return null;
+  if (info?.type === 'elevator') {
+    const cab = building.group.getObjectByName(`elevator-cab-${id}`);
+    return cab ? new THREE.Box3().setFromObject(cab) : null;
+  }
+  const floor = building.floors[info?.floorIdx ?? -1];
+  if (!floor) return null;
+  for (const pick of floor.instPicks) {
+    const mesh = pick.mesh as THREE.InstancedMesh;
+    for (let i = 0; i < mesh.count; i++) {
+      if (pick.resolve(i) !== id) continue;
+      mesh.geometry.computeBoundingBox();
+      const matrix = new THREE.Matrix4();
+      mesh.getMatrixAt(i, matrix);
+      matrix.premultiply(mesh.matrixWorld);
+      return mesh.geometry.boundingBox!.clone().applyMatrix4(matrix);
+    }
+  }
+  return null;
+}
+function showAssetDetail(id: string) {
   const info = store.assets.get(id);
   if (!info) return;
+  clearSelection();
   selectedId = id;
   const el = document.createElement('div');
-  el.className = 'detail-card';
   const render = () => {
-    renderDetail(el, info, store.getState(id), detailButtons(info, store.getState(id)), () => {
-      detailUnsub?.();
-      detailUnsub = null;
-      hud.hideDetail();
-      selectedId = null;
-    });
+    renderDetail(el, info, store.getState(id), detailButtons(info, store.getState(id)), clearSelection, store.sourceLabel);
   };
-  detailUnsub?.();
-  detailUnsub = store.on(id, () => {
-    if (selectedId === id) render();
-  });
   render();
   hud.showDetail(el);
+  unsubscribeDetail = store.on(id, () => { if (selectedId === id) render(); });
+  const box = assetBounds(id);
+  if (box) { selection.box.copy(box).expandByScalar(0.07); selection.visible = true; }
 }
 
-// ---------- 拾取 ----------
-initPicking(
-  engine,
-  () => [campus.group, ...buildings.map((b) => b.group)],
-  {
-    onHover(p: Pick, x, y) {
-      if (!p) {
-        hud.tooltip(null);
-        canvas.style.cursor = 'grab';
-        return;
-      }
-      canvas.style.cursor = 'pointer';
-      if (p.data.kind === 'building') {
-        const cfg = CAMPUS.buildings.find((b) => b.id === p.data.id);
-        hud.tooltip(`<b>${cfg?.name ?? p.data.id}</b>${cfg?.desc ?? ''} · 双击进入`, x, y);
-      } else {
-        const info = store.assets.get(p.data.id);
-        const st = store.getState(p.data.id);
-        if (!info) return;
-        hud.tooltip(
-          `<b>${info.name}</b>${ASSET_TYPE_NAME[info.type]} · ${floorLabel(info.floorIdx)}${
-            info.roomName ? ` · ${info.roomName}` : ''
-          }${st?.status === 'alarm' ? ' · ⚠ 报警' : st?.status === 'offline' ? ' · 离线' : ''}`,
-          x,
-          y
-        );
-      }
-    },
-    onSelect(p) {
-      if (!p) {
-        clearSelection();
-        return;
-      }
-      if (p.data.kind === 'building') {
-        enterBuilding(p.data.id);
-        return;
-      }
-      showAssetDetail(p.data.id);
-      // 相机焦点缓移
-      const t0 = engine.controls.target.clone();
-      const t1 = p.point.clone();
-      tween(0.6, (k) => engine.controls.target.lerpVectors(t0, t1, k));
-    },
-    onDoubleClick(p) {
-      if (p?.data.kind === 'building') enterBuilding(p.data.id);
+const escapeText = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+initPicking(engine, () => {
+  if (mode === 'campus') return buildings.flatMap(b => b.pickMeshes);
+  if (!currentBuilding) return [];
+  if (mode === 'building' && !exploded) return currentBuilding.pickMeshes;
+  return [
+    ...currentBuilding.floors.filter(f => f.group.visible).map(f => f.interior),
+    ...currentBuilding.group.children.filter(c => c.name.startsWith('elevator-cab-') && c.visible)
+  ];
+}, {
+  onHover(pick, x, y) {
+    hoverBuildingId = pick?.data.kind === 'building' ? pick.data.id : null;
+    for (const b of buildings) b.setHighlighted(b.cfg.id === hoverBuildingId || b === currentBuilding);
+    if (!pick) { hud.tooltip(null); canvas.style.cursor = 'grab'; return; }
+    canvas.style.cursor = 'pointer';
+    if (pick.data.kind === 'building') {
+      const b = CAMPUS.buildings.find(b => b.id === pick.data.id);
+      const action = mode === 'building' ? '点击进入 1F 室内 · 下方可选择其他楼层' : '点击查看楼栋 · 再次点击进入室内';
+      hud.tooltip(`<b>${escapeText(b?.name ?? pick.data.id)}</b>${action}`, x, y);
+    } else {
+      const info = store.assets.get(pick.data.id);
+      if (info) hud.tooltip(`<b>${escapeText(info.name)}</b>${ASSET_TYPE_NAME[info.type]} · ${floorLabel(info.floorIdx)} · 点击查看档案`, x, y);
+    }
+  },
+  onSelect(pick) {
+    if (!pick) { clearSelection(); return; }
+    if (pick.data.kind === 'building') openBuilding(pick.data.id);
+    else showAssetDetail(pick.data.id);
+  },
+  onDoubleClick(pick) {
+    if (pick?.data.kind === 'building') openBuilding(pick.data.id);
+    else if (pick && performance.now() - lastBuildingNavigation > 500) {
+      const box = assetBounds(pick.data.id);
+      if (box) frame(box.clone().expandByScalar(1.7), 0.7);
     }
   }
-);
+});
 
-// ---------- 键盘 ----------
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if (mode === 'floor') goBuildingLevel();
+window.addEventListener('keydown', event => {
+  if (event.defaultPrevented || (event.target as HTMLElement)?.matches('input, textarea, [contenteditable="true"]')) return;
+  if (event.key === 'Escape') {
+    if (selectedId) clearSelection();
+    else if (mode === 'floor') goBuildingLevel();
     else if (mode === 'building') goCampus();
-  } else if (e.key === 'e' || e.key === 'E') {
-    if (mode === 'building') {
-      explodeOn = !explodeOn;
-      curBld?.setExplodeTarget(explodeOn ? 1 : 0);
-    }
-  }
+  } else if (event.key.toLowerCase() === 'e') toggleExploded();
 });
+window.addEventListener('resize', () => requestAnimationFrame(() => resetView(0)));
+requestAnimationFrame(() => resetView(0));
 
-// ---------- 主循环 ----------
-let fpsFrames = 0;
-let fpsTime = 0;
-engine.onTick((dt, t) => {
+const projection = new THREE.Vector3();
+let frames = 0, fpsStarted = performance.now();
+engine.onTick((dt, time) => {
   const env = { alarm: store.alarmActive, night: engine.nightFactor };
-  campus.update(dt, t, env);
-  for (const b of buildings) b.update(dt, t, env);
-  fpsFrames++;
-  fpsTime += dt;
-  if (fpsTime >= 0.5) {
-    hud.setFps(Math.round(fpsFrames / fpsTime));
-    fpsFrames = 0;
-    fpsTime = 0;
+  if (campus.group.visible) campus.update(dt, time, env);
+  for (const b of buildings) if (b.group.visible) b.update(dt, time, env);
+  const rect = canvas.getBoundingClientRect();
+  for (const b of buildings) {
+    const height = b.cfg.floors * b.cfg.floorH + (exploded && b === currentBuilding ? (b.cfg.floors - 1) * b.cfg.floorH : 0) + 2.4;
+    projection.set(b.cfg.x, height, b.cfg.z).project(engine.camera);
+    const x = rect.left + (projection.x + 1) * rect.width / 2;
+    const y = rect.top + (1 - projection.y) * rect.height / 2;
+    const visible = mode !== 'floor' && b.group.visible && projection.z > -1 && projection.z < 1 &&
+      x > rect.left + 40 && x < rect.right - 40 && y > rect.top + 50 && y < rect.bottom - 35;
+    hud.positionBuildingLabel(b.cfg.id, x, y, visible);
   }
+  frames++;
+  const now = performance.now();
+  if (now - fpsStarted > 900) { hud.setFps(Math.round(frames * 1000 / (now - fpsStarted))); frames = 0; fpsStarted = now; }
 });
 
-// ---------- 资产统计（2s 刷新） ----------
-const STAT_TYPES: [string, string[]][] = [
-  ['工位', ['desk']],
-  ['照明', ['light']],
+const statistics: [string, string[]][] = [
+  ['工位', ['desk']], ['照明', ['light']],
   ['消防设备', ['fireExtinguisher', 'smokeDetector', 'hydrant', 'alarmPoint', 'exitSign']],
-  ['电梯', ['elevator']],
-  ['摄像头', ['cctv']],
-  ['传感器', ['sensor']]
+  ['电梯', ['elevator']], ['摄像头', ['cctv']], ['传感器', ['sensor']]
 ];
-function refreshStats(): void {
-  hud.setStats(
-    STAT_TYPES.map(([label, types]) => {
-      let total = 0;
-      let warn = 0;
-      for (const ty of types) {
-        const c = store.countByType(ty);
-        total += c.total;
-        warn += c.warning;
-      }
-      return { label, value: warn ? `${total} (${warn}⚠)` : `${total}` };
-    })
-  );
+function refreshStats() {
+  hud.setStats(statistics.map(([label, types]) => {
+    let total = 0, warning = 0;
+    for (const type of types) { const count = store.countByType(type); total += count.total; warning += count.warning; }
+    return { label, value: warning ? `${total.toLocaleString()} · ${warning} 告警` : total.toLocaleString() };
+  }));
 }
-
 refreshStats();
 setInterval(refreshStats, 2000);
 
-// 调试/自动化测试钩子
+// 运行期诊断接口，沿用原入口并暴露真实场景，便于模型定位与联调。
 (window as unknown as Record<string, unknown>).__twin = {
-  store,
-  enterBuilding,
-  enterFloor,
-  goCampus,
-  showAssetDetail
+  store, engine, buildings, enterBuilding, enterFloor, goCampus, showAssetDetail,
+  resetView, get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded }; }
 };
-refreshStats();
-setInterval(refreshStats, 2000);

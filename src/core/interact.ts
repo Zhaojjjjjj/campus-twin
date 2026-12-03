@@ -71,6 +71,7 @@ export function initPicking(
     pendingMove = { x: e.clientX, y: e.clientY };
   });
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
     downXY = { x: e.clientX, y: e.clientY };
   });
   canvas.addEventListener('pointerup', (e) => {
@@ -83,6 +84,11 @@ export function initPicking(
   });
   canvas.addEventListener('dblclick', (e) => {
     h.onDoubleClick(castAt(e.clientX, e.clientY));
+  });
+  canvas.addEventListener('pointercancel', () => { downXY = null; });
+  canvas.addEventListener('pointerleave', () => {
+    pendingMove = null;
+    h.onHover(null, 0, 0);
   });
 
   engine.onTick(() => {

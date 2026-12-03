@@ -1,0 +1,122 @@
+[
+  {
+    "file": "design-demos/dir-1/slides/01-cover.html",
+    "title": "A 产品实景 · 封面",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n面向园区管理与运维的\n空间浏览、设备档案和模拟联动\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/dir-1/slides/02-capabilities.html",
+    "title": "A 产品实景 · 核心能力",
+    "text": "智谷\n\n项目介绍与演示\n\n从园区全景，逐级进入设备\n\n同一条空间路径，连接模型、资产档案与模拟状态。\n\n园区\n\n全景与楼栋导航\n\n楼栋\n\n建筑外观与楼层入口\n\n楼层\n\n房间、家具与设备布局\n\n设备\n\n档案、状态与模拟指令",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/dir-2/slides/01-cover.html",
+    "title": "B 管理宣讲 · 封面",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/dir-2/slides/02-capabilities.html",
+    "title": "B 管理宣讲 · 核心能力",
+    "text": "智谷\n\n项目介绍与演示\n\n从园区全景，逐级进入设备\n\n同一条空间路径，连接模型、资产档案与模拟状态。\n\n园区\n\n楼栋\n\n楼层\n\n设备\n\n每个资产，都有\n自己的空间位置\n\n全景与楼栋导航\n建筑外观与楼层入口\n房间、家具与设备布局\n档案、状态与模拟指令",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/dir-3/slides/01-cover.html",
+    "title": "C 技术图解 · 封面",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n园区\n\n楼栋\n\n楼层\n\n设备\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/dir-3/slides/02-capabilities.html",
+    "title": "C 技术图解 · 核心能力",
+    "text": "智谷\n\n项目介绍与演示\n\n从园区全景，逐级进入设备\n\n同一条空间路径，连接模型、资产档案与模拟状态。\n\n园区\n\n全景与楼栋导航\n\n楼栋\n\n建筑外观与楼层入口\n\n楼层\n\n房间、家具与设备布局\n\n设备\n\n档案、状态与模拟指令",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/candidates/01.html",
+    "title": "A 产品实景 · 封面",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n面向园区管理与运维的\n空间浏览、设备档案和模拟联动\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/candidates/02.html",
+    "title": "B 管理宣讲 · 封面",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/candidates/03.html",
+    "title": "C 技术图解 · 封面",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n园区\n\n楼栋\n\n楼层\n\n设备\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/candidates/04.html",
+    "title": "D 咨询提案备选",
+    "text": "智谷\n\n项目介绍与演示\n\n智谷科创园\n数字孪生项目\n\n让空间可见，让状态可读\n\n空间浏览\n\n设备档案\n\n模拟联动\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/candidates/05.html",
+    "title": "E 断言证据备选",
+    "text": "智谷\n\n项目介绍与演示\n\n从园区全景，到每一盏灯\n\n智谷科创园数字孪生项目",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "file": "design-demos/candidates/06.html",
+    "title": "F 出版物封面备选",
+    "text": "智谷\n\n项目介绍与演示\n\n数字孪生\n\n智谷科创园项目介绍\n\n让空间可见，让状态可读\n\n当前为米制参数化模型及模拟数据演示，真实模型与生产数据待接入。",
+    "problems": [],
+    "dimensions": {
+      "width": 1280,
+      "height": 720
+    }
+  }
+]

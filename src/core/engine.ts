@@ -1,19 +1,15 @@
-/**
- * 渲染引擎：场景、相机、控制器、光照与昼夜循环。
- * 1 单位 = 1 米。
- */
+/** 米制建筑沙盘渲染器：环境反射、柔光、可中断相机与独立视口。 */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { tickTweens, tween, killTask, type Task } from './tween';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { tickTweens, tween, killTask, easeOut, type Task } from './tween';
 
 export interface Engine {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   renderer: THREE.WebGLRenderer;
-  /** 一天中的小时数 0~24 */
   hour: number;
-  /** 0=白天 1=深夜，用于窗口/路灯发光强度 */
   nightFactor: number;
   setTimeOfDay(h: number): void;
   flyTo(pos: THREE.Vector3, look: THREE.Vector3, dur?: number): void;
@@ -21,140 +17,159 @@ export interface Engine {
   onTick(cb: (dt: number, t: number) => void): void;
 }
 
-const DAY_SKY = new THREE.Color(0x8ec4ec);
-const DUSK_SKY = new THREE.Color(0xe98a5e);
-const NIGHT_SKY = new THREE.Color(0x0a1024);
-
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
+const DAY = new THREE.Color(0xeeeee5);
+const NIGHT = new THREE.Color(0x273a3c);
+const smooth = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
 export function createEngine(canvas: HTMLCanvasElement): Engine {
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    powerPreference: 'high-performance'
-  });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.02;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x8ec4ec, 260, 950);
+  scene.background = DAY.clone();
+  scene.fog = new THREE.Fog(DAY, 1400, 2400);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  scene.environment = pmrem.fromScene(room, 0.025).texture;
+  scene.environmentIntensity = 0.45;
+  room.dispose();
+  pmrem.dispose();
 
-  const camera = new THREE.PerspectiveCamera(
-    52,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    2000
-  );
-  camera.position.set(120, 95, 150);
-
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.15, 1800);
+  camera.position.set(180, 158, 205);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.maxPolarAngle = Math.PI * 0.49;
-  controls.minDistance = 3;
-  controls.maxDistance = 520;
-  controls.target.set(0, 6, 0);
+  controls.dampingFactor = 0.075;
+  controls.maxPolarAngle = Math.PI * 0.43;
+  controls.minDistance = 5;
+  controls.maxDistance = 1600;
+  controls.target.set(0, 4, 0);
+  controls.screenSpacePanning = true;
 
-  // ---- 光照 ----
-  const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+  const sun = new THREE.DirectionalLight(0xfff2da, 2.6);
+  sun.position.set(-90, 150, 75);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 10;
-  sun.shadow.camera.far = 620;
-  sun.shadow.camera.left = -170;
-  sun.shadow.camera.right = 170;
-  sun.shadow.camera.top = 170;
-  sun.shadow.camera.bottom = -170;
-  sun.shadow.bias = -0.0004;
-  scene.add(sun);
-  scene.add(sun.target);
+  sun.shadow.camera.near = 5;
+  sun.shadow.camera.far = 500;
+  sun.shadow.camera.left = -160;
+  sun.shadow.camera.right = 160;
+  sun.shadow.camera.top = 130;
+  sun.shadow.camera.bottom = -130;
+  sun.shadow.bias = -0.00015;
+  sun.shadow.normalBias = 0.018;
+  sun.shadow.radius = 4;
+  scene.add(sun, sun.target);
+  const hemi = new THREE.HemisphereLight(0xf6f3df, 0xa9b69a, 1.65);
+  const fill = new THREE.DirectionalLight(0xe3efed, 0.65);
+  fill.position.set(100, 80, -90);
+  scene.add(hemi, fill);
 
-  const hemi = new THREE.HemisphereLight(0xbfd8f2, 0x3c4550, 0.7);
-  scene.add(hemi);
-  const ambient = new THREE.AmbientLight(0x404860, 0.35);
-  scene.add(ambient);
+  const groundMat = new THREE.MeshStandardMaterial({ color: 0xeeeee5, roughness: 1, metalness: 0 });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), groundMat);
+  ground.name = 'studio-ground';
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -1.7;
+  ground.receiveShadow = true;
+  scene.add(ground);
 
-  const engine: Engine = {
-    scene,
-    camera,
-    controls,
-    renderer,
-    hour: 10,
-    nightFactor: 0,
-    setTimeOfDay(h: number) {
-      engine.hour = h;
-      const elRatio = Math.sin(((h - 6) / 12) * Math.PI); // 6点/18点=0，正午=1
-      const az = ((h - 6) / 12) * Math.PI;
-      sun.position.set(
-        Math.cos(az) * 130 - 20,
-        Math.max(0.06, elRatio) * 150 + 8,
-        Math.sin(az) * 55 + 40
-      );
-      sun.intensity = Math.max(0, elRatio) * 1.35 + 0.03;
-      const dayMix = smooth(0.02, 0.38, elRatio);
-      const sky = NIGHT_SKY.clone().lerp(DAY_SKY, dayMix);
-      // 晨昏时刻混入橙色
-      const dusk = Math.exp(-Math.pow(elRatio - 0.1, 2) / 0.006) * 0.55;
-      sky.lerp(DUSK_SKY, dusk);
-      sun.color.setHSL(0.09, 0.55 * dusk, 0.5 + 0.0); // 晨昏偏暖
-      sun.color.lerp(new THREE.Color(0xffffff), 1 - dusk);
-      hemi.intensity = 0.16 + 0.62 * dayMix;
-      ambient.intensity = 0.22 + 0.16 * dayMix;
-      engine.nightFactor = 1 - smooth(0.04, 0.32, elRatio);
-      scene.background = sky;
-      if (scene.fog) scene.fog.color.copy(sky).multiplyScalar(0.96);
-    },
-    flyTo(pos: THREE.Vector3, look: THREE.Vector3, dur = 1.6) {
-      killTask(flyTask);
-      const p0 = camera.position.clone();
-      const t0 = controls.target.clone();
-      const p1 = pos.clone();
-      const t1 = look.clone();
-      flyTask = tween(dur, (k) => {
-        camera.position.lerpVectors(p0, p1, k);
-        controls.target.lerpVectors(t0, t1, k);
-      });
-    },
-    cancelFly() {
-      killTask(flyTask);
-      flyTask = null;
-    },
-    onTick(cb: (dt: number, t: number) => void) {
-      tickCbs.push(cb);
+  // 总览与近景共享一张阴影图，随观察目标收紧覆盖，避免室内仍摊用320米阴影。
+  const sunOffset = sun.position.clone();
+  const shadowCenter = new THREE.Vector3();
+  let shadowSpan = 0;
+  function focusShadows() {
+    const distance = camera.position.distanceTo(controls.target);
+    // 远景不能仍用15厘米近裁剪面，否则厘米级路面/窗框共享深度值并出现三角闪斑。
+    const near = THREE.MathUtils.clamp(distance / 90, 0.12, 8);
+    if (Math.abs(camera.near - near) > 0.005) { camera.near = near; camera.updateProjectionMatrix(); }
+    const span = THREE.MathUtils.clamp(distance * 0.63, 24, 160);
+    if (Math.abs(span - shadowSpan) > 0.3) {
+      shadowSpan = span;
+      Object.assign(sun.shadow.camera, { left: -span, right: span, top: span, bottom: -span });
+      sun.shadow.camera.updateProjectionMatrix();
     }
-  };
+    const texel = shadowSpan * 2 / sun.shadow.mapSize.x;
+    shadowCenter.set(Math.round(controls.target.x / texel) * texel, Math.max(0, controls.target.y), Math.round(controls.target.z / texel) * texel);
+    sun.target.position.copy(shadowCenter); sun.position.copy(sunOffset).add(shadowCenter);
+  }
 
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   let flyTask: Task | null = null;
-  const tickCbs: ((dt: number, t: number) => void)[] = [];
-
-  // 用户手动拖动时取消自动飞行
+  const ticks: ((dt: number, t: number) => void)[] = [];
+  const engine: Engine = {
+    scene, camera, controls, renderer, hour: 10, nightFactor: 0,
+    setTimeOfDay(h) {
+      const hour = ((h % 24) + 24) % 24;
+      engine.hour = hour;
+      const elevation = Math.sin((hour - 6) / 12 * Math.PI);
+      const daylight = smooth(-0.12, 0.35, elevation);
+      const night = 1 - smooth(0, 0.32, elevation);
+      engine.nightFactor = night;
+      const azimuth = (hour - 6) / 12 * Math.PI;
+      sunOffset.set(-Math.cos(azimuth) * 130 - 25, Math.max(0.28, elevation) * 160, 85);
+      sun.intensity = 0.25 + 1.95 * daylight;
+      sun.color.setHex(daylight > 0.9 ? 0xfff2da : daylight > 0.25 ? 0xf5c795 : 0xcadfe7);
+      hemi.intensity = 0.58 + 0.35 * daylight;
+      fill.intensity = 0.32 + 0.12 * daylight;
+      scene.environmentIntensity = 0.20 + 0.20 * daylight;
+      const backdrop = NIGHT.clone().lerp(DAY, daylight);
+      scene.background = backdrop;
+      if (scene.fog) scene.fog.color.copy(backdrop);
+      groundMat.color.copy(backdrop);
+      document.documentElement.dataset.sceneTime = night > 0.5 ? 'night' : 'day';
+    },
+    flyTo(pos, look, duration = 1.2) {
+      killTask(flyTask);
+      controls.autoRotate = false;
+      if (motionQuery.matches || duration === 0) {
+        camera.position.copy(pos);
+        controls.target.copy(look);
+        controls.update();
+        flyTask = null;
+        return;
+      }
+      const from = camera.position.clone();
+      const target = controls.target.clone();
+      const to = pos.clone();
+      const nextTarget = look.clone();
+      flyTask = tween(duration, k => {
+        camera.position.lerpVectors(from, to, k);
+        controls.target.lerpVectors(target, nextTarget, k);
+      }, { ease: easeOut, done: () => { flyTask = null; } });
+    },
+    cancelFly() { killTask(flyTask); flyTask = null; },
+    onTick(cb) { ticks.push(cb); }
+  };
   controls.addEventListener('start', () => engine.cancelFly());
 
-  // ---- resize & 主循环 ----
-  const onResize = () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
+  // CSS 决定真实画布区域，侧栏和移动布局不再影响相机比例。
+  const resize = () => {
+    const width = Math.max(1, canvas.clientWidth);
+    const height = Math.max(1, canvas.clientHeight);
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(width, height, false);
   };
-  window.addEventListener('resize', onResize);
-  onResize();
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas.parentElement ?? canvas);
+  window.addEventListener('resize', resize);
+  resize();
   engine.setTimeOfDay(10);
 
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const t = clock.elapsedTime;
+    const dt = Math.min(clock.getDelta(), 0.1);
+    const time = clock.elapsedTime;
     tickTweens(dt);
-    for (const cb of tickCbs) cb(dt, t);
+    for (const cb of ticks) cb(dt, time);
     controls.update();
+    focusShadows();
     renderer.render(scene, camera);
   });
-
   return engine;
 }

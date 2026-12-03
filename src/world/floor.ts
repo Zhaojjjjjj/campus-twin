@@ -1,896 +1,325 @@
-/**
- * 楼层生成器：楼板、玻璃幕墙、核心筒（电梯/楼梯/卫生间）、
- * 走廊与房间、工位/家具、灯具、烟感、消防设备、摄像头、传感器。
- * 全部按米制真实尺寸布置，随种子稳定生成。
- */
+/** 逐层策划的室内装配与设备状态。空间方案、建筑内壳、家具及数据索引相互独立。 */
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { Rng, hashSeed } from '../core/rng';
 import type { BuildingCfg } from '../config/campus';
 import type { AssetInfo, AssetState } from '../data/types';
-import {
-  MAT,
-  GeoMerger,
-  m4,
-  boxGeo,
-  cylGeo,
-  makeDoor,
-  makeFireExtinguisher,
-  makeHydrant,
-  makeAlarmPoint,
-  makeExitSign,
-  makeCCTV,
-  makeSensor,
-  makeShaftDoor,
-  type PropHandle,
-  type PropEnv
-} from './props';
-import { makeLabel } from './labels';
+import { MAT, GeoMerger, makeDoor, makeFireExtinguisher, makeHydrant, makeAlarmPoint, makeExitSign, makeCCTV, makeSensor, type PropHandle, type PropEnv } from './props';
+import { createInteriorPlan, type PlannedRoom } from './interior-plan';
+import { buildInteriorArchitecture } from './interior-architecture';
+import { furnishRoom, type FurniturePlacement } from './interior-furniture';
 
-const FLOOR_TOP = 0.3; // 面层完成面（组内局部）
-const SLAB_T = 0.25;
-
-export interface InstPick {
-  mesh: THREE.Object3D;
-  resolve: (i: number) => string;
-}
-
+export interface InstPick { mesh: THREE.Object3D; resolve: (i: number) => string }
 export interface FloorBuild {
-  group: THREE.Group;
-  /** 内部内容（幕墙、房间、家具、设备），floor 模式才显示 */
-  interior: THREE.Group;
-  assets: { info: AssetInfo; handle?: PropHandle }[];
-  instPicks: InstPick[];
+  group: THREE.Group; interior: THREE.Group;
+  assets: { info: AssetInfo; handle?: PropHandle }[]; instPicks: InstPick[];
   shaftDoors: { setOpening(k: number): void; pickId: string }[];
-  /** 轿厢停靠位（本层组内局部坐标） */
   shaftStops: { x: number; z: number }[];
-  setActive(on: boolean): void;
-  applyState(id: string, s: AssetState): void;
-  update(dt: number, t: number, env: PropEnv): void;
+  setActive(on: boolean): void; applyState(id: string, state: AssetState): void;
+  update(dt: number, time: number, env: PropEnv): void;
+}
+const TOP = 0.3;
+const box = (w: number,h: number,d: number) => new THREE.BoxGeometry(w,h,d);
+const join = (geometries: THREE.BufferGeometry[]) => mergeGeometries(geometries.map(g => g.index ? g.toNonIndexed() : g))!;
+/** Product prototypes are built once, then instanced once per material on each floor. */
+function strut(a: THREE.Vector3, b: THREE.Vector3, width: number, depth = width): THREE.BufferGeometry {
+  const delta = b.clone().sub(a);
+  return box(width, delta.length(), depth)
+    .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize()))
+    .translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
 }
 
-interface RoomRect {
-  x0: number;
-  x1: number;
-  z0: number;
-  z1: number;
-  side: 1 | -1; // 1=南侧(z>0)
+function workstationTop(): THREE.BufferGeometry {
+  // Bevelled timber slab with actual cable openings, rather than dark discs on solid wood.
+  const shape = new THREE.Shape(), x = .695, z = .355, r = .025;
+  shape.moveTo(-x + r, -z); shape.lineTo(x - r, -z);
+  shape.quadraticCurveTo(x, -z, x, -z + r); shape.lineTo(x, z - r);
+  shape.quadraticCurveTo(x, z, x - r, z); shape.lineTo(-x + r, z);
+  shape.quadraticCurveTo(-x, z, -x, z - r); shape.lineTo(-x, -z + r);
+  shape.quadraticCurveTo(-x, -z, -x + r, -z);
+  for (const px of [-.51, .51]) {
+    const hole = new THREE.Path(); hole.absarc(px, .25, .028, 0, Math.PI * 2, true); shape.holes.push(hole);
+  }
+  return new THREE.ExtrudeGeometry(shape, { depth: .04, steps: 1, bevelEnabled: true,
+    bevelThickness: .005, bevelSize: .005, bevelSegments: 1, curveSegments: 8 })
+    .rotateX(-Math.PI / 2).translate(0, .735, 0);
 }
+const deskGeo = workstationTop();
+const deskFrameGeo = join([
+  ...[-.62, .62].flatMap(x => [
+    box(.05, .65, .065).translate(x, .395, 0),
+    box(.075, .045, .62).translate(x, .05, 0),
+    box(.06, .05, .64).translate(x, .705, 0)
+  ]),
+  box(1.22, .055, .045).translate(0, .695, -.12),
+  ...[.49, .55, .61].map(y => box(.98, .035, .014).translate(0, y, -.31))
+]);
+const deskHardwareGeo = join([
+  ...[-.62, .62].flatMap(x => [-.26, .26].map(z => new THREE.CylinderGeometry(.032, .035, .028, 10).translate(x, .014, z))),
+  box(.94, .018, .14).translate(0, .61, -.235),
+  ...[-.3, -.17].map(z => box(.94, .065, .012).translate(0, .642, z)),
+  ...[-.4, .4].map(x => box(.022, .065, .025).translate(x, .697, -.235)),
+  ...[-.51, .51].flatMap(x => [
+    new THREE.TorusGeometry(.027, .006, 4, 16).rotateX(Math.PI / 2).translate(x, .779, -.25),
+    new THREE.CylinderGeometry(.024, .024, .042, 16, 1, true).translate(x, .755, -.25)
+  ])
+]);
 
-interface DeskInst {
-  id: string;
-  x: number;
-  z: number;
-  rotY: number;
-  occupied: boolean;
+function taskChairGeometry() {
+  const frame: THREE.BufferGeometry[] = [
+    new THREE.CylinderGeometry(.055, .065, .065, 12).translate(0, .11, 0),
+    new THREE.CylinderGeometry(.032, .035, .16, 12).translate(0, .175, 0),
+    new THREE.CylinderGeometry(.019, .019, .12, 12).translate(0, .29, 0)
+  ];
+  const hardware: THREE.BufferGeometry[] = [
+    new RoundedBoxGeometry(.455, .035, .43, 1, .015).translate(0, .41, -.025),
+    box(.16, .07, .18).translate(0, .365, 0),
+    new THREE.CylinderGeometry(.027, .027, .035, 10).rotateZ(Math.PI / 2).translate(.103, .363, .025),
+    box(.12, .012, .014).translate(.15, .372, -.08),
+    new RoundedBoxGeometry(.05, .018, .035, 1, .007).translate(.22, .372, -.08)
+  ];
+  // Five radial spokes, each ending in a fork and two independently modelled rubber wheels.
+  for (let i = 0; i < 5; i++) {
+    const angle = i * Math.PI * 2 / 5;
+    const radial = (radius: number, y: number) => new THREE.Vector3(Math.sin(angle) * radius, y, Math.cos(angle) * radius);
+    frame.push(strut(radial(.04, .125), radial(.285, .092), .038, .028));
+    frame.push(box(.012, .06, .035).translate(0, .063, .295).rotateY(angle));
+    frame.push(new THREE.CylinderGeometry(.008, .008, .052, 8).rotateZ(Math.PI / 2).translate(0, .033, .295).rotateY(angle));
+    frame.push(new THREE.CylinderGeometry(.011, .011, .028, 8).translate(0, .099, .285).rotateY(angle));
+    for (const x of [-.02, .02]) hardware.push(new THREE.CylinderGeometry(.032, .032, .018, 12)
+      .rotateZ(Math.PI / 2).translate(x, .033, .295).rotateY(angle));
+  }
+  const backPoint = (x: number, t: number) => new THREE.Vector3(x, .53 + .47 * t,
+    .205 + .065 * t * t - .025 * Math.sin(Math.PI * t) - .035 * (x / .23) ** 2);
+  for (const side of [-1, 1]) {
+    frame.push(box(.11, .025, .03).translate(side * .23, .412, .045));
+    frame.push(box(.025, .24, .035).translate(side * .275, .532, .045));
+    frame.push(strut(new THREE.Vector3(side * .12, .4, .16), new THREE.Vector3(side * .12, .55, .245), .025));
+    frame.push(strut(new THREE.Vector3(side * .12, .55, .245), backPoint(side * .23, .5), .025));
+    for (let segment = 0; segment < 6; segment++) frame.push(strut(backPoint(side * .23, segment / 6), backPoint(side * .23, (segment + 1) / 6), .024, .03));
+  }
+  for (const t of [0, 1]) for (let i = 0; i < 6; i++) frame.push(strut(backPoint(-.23 + i * .46 / 6, t), backPoint(-.23 + (i + 1) * .46 / 6, t), .024, .03));
+  // Open woven strips follow the lumbar/shoulder curve; the gaps are real geometry.
+  const positions: number[] = [], indices: number[] = [];
+  function patch(x0: number, x1: number, t0: number, t1: number) {
+    const start = positions.length / 3;
+    for (const p of [backPoint(x0, t0), backPoint(x1, t0), backPoint(x1, t1), backPoint(x0, t1)]) positions.push(p.x, p.y, p.z);
+    indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  }
+  for (let row = 0; row < 12; row++) for (let col = 0; col < 6; col++) {
+    const t = (row + .5) / 12; patch(-.218 + col * .436 / 6, -.218 + (col + 1) * .436 / 6, t - .018, t + .018);
+  }
+  for (let col = 0; col < 9; col++) for (let row = 0; row < 8; row++) {
+    const x = -.2 + col * .05; patch(x - .0025, x + .0025, row / 8, (row + 1) / 8);
+  }
+  const mesh = new THREE.BufferGeometry(); mesh.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  mesh.setIndex(indices); mesh.computeVertexNormals();
+  return { frame: join(frame), hardware: join(hardware), mesh,
+    upholstery: join([
+      new RoundedBoxGeometry(.48, .075, .46, 2, .03).translate(0, .455, -.025),
+      ...[-.2775, .2775].map(x => new RoundedBoxGeometry(.065, .035, .23, 2, .015).translate(x, .66, -.025))
+    ]) };
 }
+const chairGeo = taskChairGeometry();
 
-const MATS: Record<string, THREE.Material> = {
-  stair: MAT.slabSide,
-  white: MAT.white,
-  fabric: MAT.fabric,
-  fabricDark: MAT.fabricDark,
-  wood: MAT.wood,
-  woodLight: MAT.woodLight,
-  dark: MAT.dark,
-  metal: MAT.metal,
-  plant: MAT.plant,
-  planter: MAT.dark,
-  screen: new THREE.MeshBasicMaterial({ color: 0x7fd4ff }),
-  carpet: MAT.floorTileDark,
-  wall: MAT.wall,
-  roomWall: MAT.wall
-};
+const monitorGeo = join([
+  new RoundedBoxGeometry(.59, .36, .018, 1, .007).translate(0, 1.12, -.213),
+  ...[.95125, 1.28875].map(y => box(.59, .0225, .028).translate(0, y, -.19)),
+  ...[-.285, .285].map(x => box(.02, .315, .028).translate(x, 1.12, -.19)),
+  new RoundedBoxGeometry(.43, .02, .145, 1, .008).translate(-.03, .793, .09),
+  new RoundedBoxGeometry(.058, .029, .095, 2, .014).translate(.30, .796, .09)
+]);
+const monitorMetalGeo = join([
+  new RoundedBoxGeometry(.24, .018, .16, 1, .008).translate(0, .79, -.22),
+  box(.032, .235, .032).translate(0, .916, -.235),
+  box(.09, .075, .04).translate(0, 1.05, -.24),
+  ...Array.from({ length: 4 }, (_, row) => Array.from({ length: 12 }, (_, col) =>
+    box(.027, .006, .021).translate(-.215 + col * .033, .807, .045 + row * .026))).flat(),
+  box(.18, .006, .017).translate(-.03, .807, .15),
+  new THREE.CylinderGeometry(.007, .007, .006, 8).rotateZ(Math.PI / 2).translate(.30, .812, .064),
+  ...Array.from({ length: 7 }, (_, i) => box(.035, .004, .003).translate(-.15 + i * .05, 1.235, -.223))
+]);
+const screenGeo = box(.55, .315, .004).translate(0, 1.12, -.178);
 
-function mergeGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  if (geos.length === 1) return geos[0];
-  return mergeGeometries(geos) ?? geos[0];
+function serverRackGeometry() {
+  const shell: THREE.BufferGeometry[] = [box(.98, .065, .78).translate(0, .12, 0), box(.98, .055, .78).translate(0, 2.0725, 0)];
+  const panels: THREE.BufferGeometry[] = [], metal: THREE.BufferGeometry[] = [];
+  for (const x of [-.465, .465]) {
+    shell.push(box(.045, 1.925, .045).translate(x, 1.0825, -.365), box(.045, 1.925, .045).translate(x, 1.0825, .365));
+    shell.push(box(.018, 1.75, .67).translate(x + Math.sign(x) * .01, 1.085, 0));
+    for (const z of [-.30, .30]) {
+      metal.push(new THREE.CylinderGeometry(.027, .034, .09, 10).translate(x, .045, z));
+      metal.push(box(.024, 1.76, .035).translate(Math.sign(x) * .365, 1.085, z));
+    }
+    // Removable side-panel seams and flush service latches.
+    panels.push(box(.004, .012, .65).translate(x + Math.sign(x) * .021, .79, 0));
+    metal.push(box(.006, .07, .035).translate(x + Math.sign(x) * .023, 1.55, .21));
+  }
+  for (const z of [-.351, .351]) {
+    for (const x of [-.41, .41]) panels.push(box(.035, 1.82, .025).translate(x, 1.09, z));
+    for (const y of [.195, 1.985]) panels.push(box(.82, .035, .025).translate(0, y, z));
+    for (let row = 0; row < 18; row++) panels.push(box(.785, .018, .012).translate(0, .28 + row * .094, z));
+    for (let col = 0; col < 9; col++) panels.push(box(.009, 1.67, .008).translate(-.34 + col * .085, 1.08, z));
+    metal.push(box(.018, .23, .022).translate(.387, 1.13, z + Math.sign(z) * .022));
+    for (const y of [.44, 1.74]) metal.push(box(.019, .07, .025).translate(-.425, y, z));
+  }
+  for (let row = 0; row < 9; row++) {
+    const y = .33 + row * .18;
+    panels.push(box(.71, .12, .035).translate(0, y, .29));
+    for (const x of [-.322, .322]) metal.push(box(.015, .065, .018).translate(x, y, .317));
+    // Recessed equipment fronts are slotted, with rails visible through the door lattice.
+    for (let slot = 0; slot < 7; slot++) metal.push(box(.035, .006, .003).translate(-.23 + slot * .067, y + .026, .309));
+  }
+  panels.push(box(.78, .4, .018).translate(0, .48, -.327));
+  metal.push(box(.08, .045, .006).translate(.27, .48, -.339));
+  return { shell: join(shell), panels: join(panels), metal: join(metal) };
 }
-
-function makeInstanced(
-  geo: THREE.BufferGeometry,
-  mat: THREE.Material,
-  matrices: THREE.Matrix4[]
-): THREE.InstancedMesh {
-  const m = new THREE.InstancedMesh(geo, mat, Math.max(1, matrices.length));
-  matrices.forEach((mm, i) => m.setMatrixAt(i, mm));
-  m.instanceMatrix.needsUpdate = true;
-  return m;
-}
+const rackGeo = serverRackGeometry();
+const screenMaterial=new THREE.MeshBasicMaterial({color:0xffffff});
+const smokeGeo=join([new THREE.CylinderGeometry(0.09,0.105,0.04,14),new THREE.SphereGeometry(0.018,6,6).translate(0,-0.03,0)]);
 
 export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
-  const rng = new Rng(hashSeed(b.id, 'floor', floorIdx));
-  const fid = floorIdx + 1;
-  const fl = `${fid}F`;
-  const group = new THREE.Group();
-  const interior = new THREE.Group();
-  group.add(interior);
-
-  // ---- 状态注册表（先声明，函数体内到处使用） ----
-  const assets: { info: AssetInfo; handle?: PropHandle }[] = [];
-  const instPicks: InstPick[] = [];
-  const handleById = new Map<string, PropHandle>();
-  let roomSeq = 1;
-  let extSeq = 1;
-  let exSeq = 1;
-  let hydSeq = 1;
-  let apSeq = 1;
-  let ccSeq = 1;
-  const deskIdxById = new Map<string, number>();
-  const lightById = new Map<string, number>();
-  const smokeIdxById = new Map<string, number>();
-  const rackData: { x: number; z: number; rotY: number }[] = [];
-  const ledData: { x: number; z: number; y: number; rotY: number; c: number }[] = [];
-  let ledMesh: THREE.InstancedMesh | null = null;
-  const shaftDoors: { setOpening(k: number): void; pickId: string }[] = [];
-  const shaftStops: { x: number; z: number }[] = [];
-
-  function makeInfo(
-    type: AssetInfo['type'],
-    id: string,
-    name: string,
-    roomName: string | undefined,
-    meta: Record<string, string | number>
-  ): AssetInfo {
-    return { id, type, name, buildingId: b.id, buildingName: b.name, floorIdx, roomName, meta };
-  }
-
-  function registerAsset(
-    handle: PropHandle,
-    type: AssetInfo['type'],
-    localId: string,
-    name: string,
-    roomName: string | undefined,
-    meta: Record<string, string | number>
-  ): void {
-    const id = `${b.id}-F${fid}-${localId}`;
-    handleById.set(id, handle);
-    (handle.object as THREE.Object3D).userData.pick = { kind: 'asset', id };
-    assets.push({ info: makeInfo(type, id, name, roomName, meta), handle });
-  }
-
-  const ceilY = b.floorH - SLAB_T; // 吊顶底
-  const wallH = b.floorH - 0.55;
-
-  // ---------- 楼板 ----------
-  const slab = new THREE.Mesh(boxGeo(b.w, SLAB_T, b.d), MAT.slab);
-  slab.position.y = SLAB_T / 2;
-  slab.receiveShadow = true;
-  group.add(slab);
-
-  const finishMat = b.kind === 'datacenter' ? MAT.floorTileDark : MAT.floorTile;
-  const finish = new THREE.Mesh(boxGeo(b.w - 0.7, 0.02, b.d - 0.7), finishMat);
-  finish.position.y = FLOOR_TOP - 0.01;
-  finish.receiveShadow = true;
-  interior.add(finish);
-
-  const ceiling = new THREE.Mesh(boxGeo(b.w - 0.7, 0.04, b.d - 0.7), MAT.ceiling);
-  ceiling.position.y = ceilY - 0.02;
-  interior.add(ceiling);
-
-  // ---------- 幕墙（内层视角）+ 竖梃 ----------
-  const inX = b.w / 2 - 0.3;
-  const inZ = b.d / 2 - 0.3;
-  const gH = wallH;
-  const glassGeos: THREE.BufferGeometry[] = [];
-  const addGlass = (w: number, d: number, x: number, z: number) => {
-    const g = new THREE.BoxGeometry(w, gH, d);
-    g.translate(x, FLOOR_TOP + gH / 2, z);
-    glassGeos.push(g);
+  const plan=createInteriorPlan(b,floorIdx), prefix=plan.id, fid=floorIdx+1;
+  const group=new THREE.Group(), interior=new THREE.Group(); group.add(interior);
+  group.userData.interiorPlan=plan; group.userData.program=plan.title;
+  const architecture=buildInteriorArchitecture(b,plan); interior.add(architecture.group);
+  const assets: {info:AssetInfo;handle?:PropHandle}[]=[],instPicks:InstPick[]=[];
+  const handles=new Map<string,PropHandle>();
+  const makeInfo=(type:AssetInfo['type'],id:string,name:string,room?:PlannedRoom,meta:AssetInfo['meta']={}):AssetInfo=>({id,type,name,buildingId:b.id,buildingName:b.name,floorIdx,roomId:room?.id,roomName:room?.title,meta:{楼层用途:plan.title,...meta}});
+  const register=(type:AssetInfo['type'],suffix:string,name:string,handle:PropHandle,room?:PlannedRoom,meta:AssetInfo['meta']={})=>{
+    const id=`${prefix}-${suffix}`;handle.object.userData.pick={kind:'asset',id};handles.set(id,handle);assets.push({info:makeInfo(type,id,name,room,meta),handle});interior.add(handle.object);return id;
   };
-  addGlass(b.w - 0.6, 0.05, 0, -inZ);
-  addGlass(b.w - 0.6, 0.05, 0, inZ);
-  addGlass(0.05, b.d - 0.6, -inX, 0);
-  addGlass(0.05, b.d - 0.6, inX, 0);
-  interior.add(new THREE.Mesh(mergeGeos(glassGeos), MAT.glass));
+  for(const door of architecture.doors)register('door',door.id,`${fid}F-${door.title}`,makeDoor(new THREE.Vector3(door.x,TOP,door.z),door.ry,door.width,2.1),plan.rooms.find(r=>r.id===door.roomId),{宽度:`${door.width}m`,门禁:'模拟授权'});
 
-  const mullions: THREE.Matrix4[] = [];
-  const step = 1.6;
-  for (let x = -inX + step / 2; x < inX; x += step) {
-    mullions.push(m4(x, FLOOR_TOP + gH / 2, -inZ, 0, 0.08, gH, 0.1));
-    mullions.push(m4(x, FLOOR_TOP + gH / 2, inZ, 0, 0.08, gH, 0.1));
+  const furniture=new THREE.Group();furniture.name='floor-furniture';
+  const decor=new GeoMerger(),decorMaterials=new Map<string,THREE.Material>();
+  const placements:FurniturePlacement[]=[],detailKinds=new Set<string>();
+  const desks:{id:string;x:number;z:number;rotY:number;room:PlannedRoom;occupied:boolean}[]=[];
+  const racks:{x:number;z:number;rotY:number}[]=[];
+  const lightData:{id:string;x:number;z:number;room?:PlannedRoom}[]=[],smokeData:{id:string;x:number;z:number;room?:PlannedRoom}[]=[];
+  function addGrid(room:PlannedRoom){
+    const w=room.x1-room.x0,d=room.z1-room.z0;
+    const nx=Math.max(1,Math.round(w/4.0)),nz=Math.max(1,Math.round(d/4.0));
+    for(let ix=0;ix<nx;ix++)for(let iz=0;iz<nz;iz++)lightData.push({id:`${prefix}-L${lightData.length+1}`,x:room.x0+(ix+.5)*w/nx,z:room.z0+(iz+.5)*d/nz,room});
+    const sx=Math.max(1,Math.round(w/6.0)),sz=Math.max(1,Math.round(d/6.0));
+    for(let ix=0;ix<sx;ix++)for(let iz=0;iz<sz;iz++)smokeData.push({id:`${prefix}-S${smokeData.length+1}`,x:room.x0+(ix+.5)*w/sx+0.25,z:room.z0+(iz+.5)*d/sz+0.15,room});
   }
-  for (let z = -inZ + step / 2; z < inZ; z += step) {
-    mullions.push(m4(-inX, FLOOR_TOP + gH / 2, z, 0, 0.1, gH, 0.08));
-    mullions.push(m4(inX, FLOOR_TOP + gH / 2, z, 0, 0.1, gH, 0.08));
+  for(const room of plan.rooms){
+    const furnished=furnishRoom(room,plan.palette);
+    placements.push(...furnished.placements);racks.push(...furnished.racks);detailKinds.add(room.kind);
+    furnished.group.updateMatrixWorld(true);
+    furnished.group.traverse(object=>{
+      if(!(object instanceof THREE.Mesh))return;
+      const material=object.material as THREE.Material;
+      if(Array.isArray(material))throw new Error('Furniture must use one material per merged mesh');
+      decorMaterials.set(material.uuid,material);decor.add(object.geometry,object.matrixWorld,material.uuid);
+    });
+    for(const p of furnished.workstations){const id=`${prefix}-D${String(desks.length+1).padStart(3,'0')}`;desks.push({...p,id,room,occupied:false});assets.push({info:makeInfo('desk',id,`${room.title}·工位${desks.length}`,room,{规格:'1.4×0.72m',工位号:id})});}
+    addGrid(room);
+    const side=room.door.side;
+    const angle={north:Math.PI,south:0,east:Math.PI/2,west:-Math.PI/2}[side];
+    const sx=room.door.x+(side==='east'?-.1:side==='west'?.1:.75),sz=room.door.z+(side==='south'?-.08:side==='north'?.08:0.75);
+    register('sensor',`SE-${plan.rooms.indexOf(room)+1}`,`${room.title}·环境传感器`,makeSensor(new THREE.Vector3(sx,TOP,sz),angle),room,{类型:'温湿度 / CO₂'});
   }
-  interior.add(makeInstanced(boxGeo(1, 1, 1), MAT.mullion, mullions));
-
-  // ---------- 核心筒 ----------
-  const coreX0 = inX - 6.5;
-  const shaftZA = b.d * 0.16;
-  const shaftZB = shaftZA + 2.7;
-  const stairZ = -b.d * 0.2;
-  const coreMerger = new GeoMerger();
-
-  const wallX = (x0: number, x1: number, z: number, key = 'wall') => {
-    const len = Math.abs(x1 - x0);
-    if (len > 0.05)
-      coreMerger.add(boxGeo(len, wallH, 0.12), m4((x0 + x1) / 2, FLOOR_TOP + wallH / 2, z), key);
+  for(const mesh of decor.build(key=>decorMaterials.get(key)!)){mesh.name='interior-furniture-batch';mesh.castShadow=true;mesh.receiveShadow=true;furniture.add(mesh);}
+  furniture.userData.detailKinds=[...detailKinds];interior.add(furniture);
+  group.userData.furniturePlacements=placements;
+  for(const corridor of plan.corridors){
+    const length=corridor.x1-corridor.x0,depth=corridor.z1-corridor.z0;
+    const n=Math.max(1,Math.round(Math.max(length,depth)/4));
+    for(let i=0;i<n;i++){
+      const x=length>depth?corridor.x0+(i+.5)*length/n:(corridor.x0+corridor.x1)/2;
+      const z=length>depth?(corridor.z0+corridor.z1)/2:corridor.z0+(i+.5)*depth/n;
+      if(!lightData.some(p=>Math.hypot(p.x-x,p.z-z)<1))lightData.push({id:`${prefix}-L${lightData.length+1}`,x,z});
+    }
+  }
+  const dummy=new THREE.Object3D(),color=new THREE.Color();
+  const meshInstances=(geometry:THREE.BufferGeometry,material:THREE.Material,points:{x:number;z:number;rotY?:number}[],y:number)=>{
+    const mesh=new THREE.InstancedMesh(geometry,material,points.length);
+    points.forEach((p,i)=>{dummy.position.set(p.x,y,p.z);dummy.rotation.set(0,p.rotY??0,0);dummy.scale.set(1,1,1);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});
+    mesh.castShadow=true;mesh.receiveShadow=true;mesh.computeBoundingSphere();interior.add(mesh);return mesh;
   };
-  const wallZ = (z0: number, z1: number, x: number, key = 'wall') => {
-    const len = Math.abs(z1 - z0);
-    if (len > 0.05)
-      coreMerger.add(boxGeo(0.12, wallH, len), m4(x, FLOOR_TOP + wallH / 2, (z0 + z1) / 2), key);
-  };
-
-  wallZ(-inZ, -1.2, coreX0);
-  wallZ(1.2, inZ, coreX0);
-  wallX(coreX0, inX, -inZ + 0.1);
-  wallX(coreX0, inX, inZ - 0.1);
-
-  // 楼梯（双跑，简模）
-  const stairStep = 12;
-  for (let i = 0; i < stairStep; i++) {
-    const h0 = (i / stairStep) * (ceilY - FLOOR_TOP);
-    coreMerger.add(boxGeo(2.6, 0.16, 0.26), m4(coreX0 + 1.6, FLOOR_TOP + h0, stairZ - 1.2 + i * 0.27), 'stair');
-    const h1 = ((i + 0.5) / stairStep) * (ceilY - FLOOR_TOP);
-    coreMerger.add(boxGeo(2.6, 0.16, 0.26), m4(coreX0 + 4.4, FLOOR_TOP + h1, stairZ + 1.6 - i * 0.27), 'stair');
+  const deskById=new Map(desks.map((d,i)=>[d.id,i]));
+  const chairMeshes: THREE.InstancedMesh[] = [];
+  let screenMesh:THREE.InstancedMesh|undefined;
+  function refreshDesk(i:number,recalculateBounds=true){
+    const d=desks[i];if(!screenMesh||!d)return;
+    const offset=d.occupied?.50:.65;
+    dummy.position.set(d.x+Math.sin(d.rotY)*offset,TOP,d.z+Math.cos(d.rotY)*offset);dummy.rotation.set(0,d.rotY,0);dummy.scale.set(1,1,1);dummy.updateMatrix();
+    for (const mesh of chairMeshes) {
+      mesh.setMatrixAt(i,dummy.matrix);mesh.instanceMatrix.needsUpdate=true;
+      // InstancedMesh does not invalidate its cached culling/raycast bounds when an instance moves.
+      if (recalculateBounds) { mesh.computeBoundingBox(); mesh.computeBoundingSphere(); }
+    }
+    screenMesh.setColorAt(i,color.setHex(d.occupied?0x8baeb8:0x263b40));if(screenMesh.instanceColor)screenMesh.instanceColor.needsUpdate=true;
   }
-  coreMerger.add(boxGeo(3.4, wallH, 0.12), m4(coreX0 + 3, FLOOR_TOP + wallH / 2, stairZ - 2.5), 'wall');
-  wallZ(stairZ - 2.5, -1.2, coreX0 + 6.2);
+  if(desks.length){
+    const tableMat=new THREE.MeshStandardMaterial({color:plan.palette.timber,roughness:.74,metalness:.03});
+    const deskMesh=meshInstances(deskGeo,tableMat,desks,TOP);deskMesh.name='interior-workstations';
+    const deskUnderframe=meshInstances(deskFrameGeo,MAT.metal,desks,TOP);deskUnderframe.name='interior-workstation-underframes';
+    const deskHardware=meshInstances(deskHardwareGeo,MAT.dark,desks,TOP);deskHardware.name='interior-workstation-cable-trays-grommets-feet';
+    const upholstery=new THREE.MeshStandardMaterial({color:plan.palette.fabric,roughness:.93});
+    const backMeshMaterial=new THREE.MeshStandardMaterial({color:new THREE.Color(plan.palette.fabric).multiplyScalar(.72),roughness:.96,side:THREE.DoubleSide});
+    for (const [name, geometry, material] of [
+      ['frame',chairGeo.frame,MAT.metal],['hardware',chairGeo.hardware,MAT.dark],
+      ['upholstery',chairGeo.upholstery,upholstery],['mesh',chairGeo.mesh,backMeshMaterial]
+    ] as const) {
+      const mesh=meshInstances(geometry,material,desks,TOP);mesh.name=`interior-task-chair-${name}`;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);chairMeshes.push(mesh);
+    }
+    meshInstances(monitorGeo,MAT.dark,desks,TOP).name='interior-workstation-monitor-input-shells';
+    meshInstances(monitorMetalGeo,MAT.metal,desks,TOP).name='interior-workstation-monitor-stands-keys';
+    screenMesh=meshInstances(screenGeo,screenMaterial,desks,TOP);screenMesh.name='interior-workstation-screens';screenMesh.castShadow=false;
+    // Populate all chair transforms before calculating bounds once, avoiding a quadratic build.
+    desks.forEach((_d,i)=>refreshDesk(i,false));
+    for(const mesh of chairMeshes){mesh.computeBoundingBox();mesh.computeBoundingSphere();}
+    for(const mesh of [deskMesh,deskUnderframe,deskHardware])instPicks.push({mesh,resolve:i=>desks[i]?.id??''});
+  }
+  const ceilY=b.floorH-0.25;
+  const lampFrameGeometry = join([box(.66,.065,.03).translate(0,0,-.315),box(.66,.065,.03).translate(0,0,.315),box(.03,.065,.60).translate(-.315,0,0),box(.03,.065,.60).translate(.315,0,0)]);
+  const lampFrame=meshInstances(lampFrameGeometry,MAT.metal,lightData,ceilY-.08);lampFrame.name='interior-light-frames';
+  const lamps=meshInstances(box(.60,.045,.60),screenMaterial,lightData,ceilY-.115);lamps.name='interior-light-panels';lamps.castShadow=false;
+  const lightById=new Map(lightData.map((p,i)=>[p.id,i]));
+  lightData.forEach((p,i)=>{lamps.setColorAt(i,color.setHex(0xffedc8));assets.push({info:makeInfo('light',p.id,`${fid}F-照明灯 ${i+1}`,p.room,{型号:'LED 600×600 面板灯',功率:'36W'})});});
+  instPicks.push({mesh:lamps,resolve:i=>lightData[i]?.id??''});
+  const smoke=meshInstances(smokeGeo,screenMaterial,smokeData,ceilY-.13);smoke.castShadow=false;
+  const smokeById=new Map(smokeData.map((p,i)=>[p.id,i]));smokeData.forEach((p,i)=>{smoke.setColorAt(i,color.setHex(0xe9ece3));assets.push({info:makeInfo('smokeDetector',p.id,`${fid}F-烟感 ${i+1}`,p.room,{型号:'光电烟感（模拟）'})});});
+  instPicks.push({mesh:smoke,resolve:i=>smokeData[i]?.id??''});
 
-  const stairDoor = makeDoor(new THREE.Vector3(coreX0 - 0.25, FLOOR_TOP, -1.2), 0);
-  registerAsset(stairDoor, 'door', 'DR-S', `${fl}-楼梯间门`, undefined, {
-    宽度: '0.95m',
-    类型: '乙级防火门'
+  let rackLED:THREE.InstancedMesh|undefined;
+  if(racks.length){
+    meshInstances(rackGeo.shell,MAT.rack,racks,TOP).name='interior-server-racks';
+    meshInstances(rackGeo.panels,MAT.dark,racks,TOP).name='interior-rack-recessed-doors-service-panels';
+    meshInstances(rackGeo.metal,MAT.metal,racks,TOP).name='interior-rack-rails-hardware-feet';
+    rackLED=meshInstances(box(.06,.025,.012).translate(.31,1.84,.372),screenMaterial,racks,TOP);
+    rackLED.name='interior-rack-status-lights';rackLED.castShadow=false;
+    racks.forEach((_r,i)=>rackLED!.setColorAt(i,color.setHex(0x6eb991)));
+  }
+  // 选取房间门口两侧的实墙段安装消防装置，避免占用门洞与通道中线。
+  const sites=plan.rooms.filter(r=>r.door.side==='north'||r.door.side==='south').map(r=>({x:r.x0+.65,z:r.door.z,side:r.door.side,room:r}));
+  const fireSites=sites.slice(0,3);
+  fireSites.forEach((p,i)=>{
+    const intoCorridor=p.side==='south'?1:-1,ry=p.side==='south'?0:Math.PI;
+    register('hydrant',`HY-${i+1}`,`${fid}F-消火栓`,makeHydrant(new THREE.Vector3(p.x,TOP,p.z+intoCorridor*.12),ry),p.room,{型号:'SN65W',水压:'0.80MPa（模拟）'});
+    register('alarmPoint',`AP-${i+1}`,`${fid}F-手动报警按钮`,makeAlarmPoint(new THREE.Vector3(p.x+.6,TOP,p.z+intoCorridor*.14),ry),p.room,{回路:`AL${i+1}`});
+    register('fireExtinguisher',`FE-${i+1}`,`${fid}F-灭火器`,makeFireExtinguisher(new THREE.Vector3(p.x-.4,TOP,p.z+intoCorridor*.23)),p.room,{型号:'MFZ/ABC4',压力:'正常（模拟）'});
   });
-  interior.add(stairDoor.object);
-
-  // 卫生间
-  const wcZ = stairZ - 4.6;
-  if (wcZ > -inZ + 1.5) {
-    wallX(coreX0 + 0.6, coreX0 + 3.4, wcZ + 1.5);
-    wallZ(wcZ + 1.5, -1.2, coreX0 + 0.6);
-    wallZ(wcZ + 1.5, -1.2, coreX0 + 3.4);
-    coreMerger.add(boxGeo(0.12, wallH, 1.6), m4(coreX0 + 3.4, FLOOR_TOP + wallH / 2, wcZ), 'wall');
-    for (let i = 0; i < 3; i++) {
-      coreMerger.add(boxGeo(0.06, 2, 1.2), m4(coreX0 + 1.2 + i * 0.7, FLOOR_TOP + 1, wcZ - 0.6), 'wall');
-    }
-    coreMerger.add(boxGeo(0.5, 0.4, 0.4), m4(coreX0 + 1, FLOOR_TOP + 0.2, wcZ + 0.9), 'white');
-    coreMerger.add(boxGeo(1.6, 0.15, 0.5), m4(coreX0 + 2.2, FLOOR_TOP + 0.4, wcZ + 1.2), 'white');
-    const wcDoor = makeDoor(new THREE.Vector3(coreX0 + 2, FLOOR_TOP, wcZ + 1.5), Math.PI);
-    registerAsset(wcDoor, 'door', 'DR-WC', `${fl}-卫生间门`, undefined, { 宽度: '0.95m' });
-    interior.add(wcDoor.object);
-    const wcLabel = makeLabel(`${fl} 卫生间`, { height: 0.8 });
-    wcLabel.position.set(coreX0 + 2, FLOOR_TOP + 2.3, wcZ + 1.2);
-    interior.add(wcLabel);
+  const inX=b.w/2-.3;
+  for(const [i,x] of [-inX+.6,plan.coreX-.6].entries()){
+    register('exitSign',`EX-${i+1}`,`${fid}F-疏散指示`,makeExitSign(new THREE.Vector3(x,ceilY-2.45,plan.spine),i?Math.PI/2:-Math.PI/2),undefined,{电池续航:'90min（示例）'});
+    register('cctv',`CC-${i+1}`,`${fid}F-走廊摄像头`,makeCCTV(new THREE.Vector3(x,Math.max(0,ceilY-3.15),plan.spine+.9),i?-Math.PI/2:Math.PI/2));
   }
-
-  // 电梯井 + 厅门
-  const shaftX0 = coreX0 + 3.2;
-  const shaftX1 = coreX0 + 6.2;
-  for (const [si, sz] of [shaftZA, shaftZB].entries()) {
-    wallZ(sz - 1.35, sz - 0.65, shaftX0); // 西墙留门洞
-    wallZ(sz + 0.65, sz + 1.35, shaftX0);
-    wallZ(sz - 1.35, sz + 1.35, shaftX1);
-    wallX(shaftX0, shaftX1, sz - 1.35);
-    wallX(shaftX0, shaftX1, sz + 1.35);
-    const sd = makeShaftDoor(1.1, 2.2);
-    sd.group.position.set(shaftX0 + 0.1, FLOOR_TOP, sz);
-    sd.group.rotation.y = -Math.PI / 2;
-    interior.add(sd.group);
-    const elId = `${b.id}-EL${si + 1}`;
-    shaftDoors.push({ setOpening: sd.setOpening, pickId: elId });
-    (sd.group as THREE.Object3D).userData.pick = { kind: 'asset', id: elId };
-    shaftStops.push({ x: shaftX0 + 1.5, z: sz });
+  register('exitSign','EX-3',`${fid}F-电梯厅疏散指示`,makeExitSign(new THREE.Vector3(plan.coreX+1.5,ceilY-2.45,.3)),undefined,{电池续航:'90min（示例）'});
+  register('cctv','CC-3',`${fid}F-电梯厅摄像头`,makeCCTV(new THREE.Vector3(plan.coreX+1.2,Math.max(0,ceilY-3.15),.6),0));
+  const pools=lightData.filter((_p,i)=>i%Math.max(1,Math.floor(lightData.length/3))===0).slice(0,3).map(p=>{const light=new THREE.PointLight(0xffead0,0,9,2);light.position.set(p.x,ceilY-.4,p.z);interior.add(light);return light;});
+  function applyState(id:string,state:AssetState){
+    const handle=handles.get(id);if(handle){handle.applyState(state);return;}
+    const li=lightById.get(id);if(li!==undefined){lamps.setColorAt(li,color.setHex(state.on??true?0xffedc8:0x38413e));if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;return;}
+    const di=deskById.get(id);if(di!==undefined){desks[di].occupied=state.occupied??false;refreshDesk(di);return;}
+    const si=smokeById.get(id);if(si!==undefined){smoke.setColorAt(si,color.setHex(state.status==='alarm'?0xe95a46:state.status==='offline'?0x808781:0xe9ece3));if(smoke.instanceColor)smoke.instanceColor.needsUpdate=true;}
   }
-
-  // ---------- 房间划分 ----------
-  const rooms: { rect: RoomRect; type: string; name: string }[] = [];
-  const genWing = (side: 1 | -1) => {
-    const zNear = side * 1.26;
-    const zFar = side * inZ;
-    let x = -inX;
-    let ri = 0;
-    const wingRooms: { rect: RoomRect; type: string; name: string }[] = [];
-    while (x < coreX0 - 0.6) {
-      let w =
-        b.kind === 'hall'
-          ? rng.range(10, 16)
-          : b.kind === 'datacenter'
-            ? rng.range(6.5, 9.5)
-            : rng.range(4.4, 7.2);
-      w = Math.min(w, coreX0 - 0.6 - x);
-      const rect: RoomRect = { x0: x, x1: x + w, z0: zNear, z1: zFar, side };
-      let type: string;
-      if (b.kind === 'datacenter') type = floorIdx === 0 && ri === 0 ? 'noc' : 'rack';
-      else if (b.kind === 'hall')
-        type = floorIdx === 0 ? (ri === 0 ? 'lobby' : 'hall') : ri % 2 === 0 ? 'meeting' : 'open';
-      else if (b.kind === 'lab')
-        type = ri % 3 === 0 ? 'lab' : ri % 3 === 1 ? 'meeting' : 'open';
-      else
-        type =
-          ri === 1 ? 'meeting' : ri === 3 ? 'manager' : ri === 4 ? 'lounge' : 'open';
-      wingRooms.push({ rect, type, name: '' });
-      x += w;
-      ri++;
-    }
-    let meet = 1;
-    let open = 1;
-    let rack = 1;
-    for (const r of wingRooms) {
-      if (r.type === 'meeting') r.name = `${fl}-会议室${meet++}`;
-      else if (r.type === 'open') r.name = `${fl}-开放办公区${open++}`;
-      else if (r.type === 'manager') r.name = `${fl}-经理室`;
-      else if (r.type === 'lounge') r.name = `${fl}-休息区`;
-      else if (r.type === 'rack') r.name = `${fl}-机房${rack++}`;
-      else if (r.type === 'noc') r.name = `${fl}-NOC监控中心`;
-      else if (r.type === 'lobby') r.name = `${fl}-门厅`;
-      else if (r.type === 'hall') r.name = `${fl}-报告厅`;
-      else r.name = `${fl}-实验室`;
-    }
-    rooms.push(...wingRooms);
-  };
-  genWing(-1);
-  genWing(1);
-
-  // 房间隔墙 + 门
-  let doorSeq = 1;
-  for (const r of rooms) {
-    const { rect } = r;
-    const zw = rect.side * 1.2;
-    const cx = (rect.x0 + rect.x1) / 2;
-    const doorX = Math.min(rect.x1 - 1.2, Math.max(rect.x0 + 1.2, cx + rng.range(-1, 1)));
-    const gap = 0.5;
-    wallX(rect.x0, doorX - gap, zw, 'roomWall');
-    wallX(doorX + gap, rect.x1, zw, 'roomWall');
-    if (rect.x0 > -inX + 0.1) wallZ(zw, rect.z1, rect.x0, 'roomWall');
-    wallZ(zw, rect.z1, rect.x1, 'roomWall');
-    const doorRot = rect.side > 0 ? Math.PI : 0;
-    const door = makeDoor(new THREE.Vector3(doorX, FLOOR_TOP, zw + rect.side * 0.02), doorRot);
-    registerAsset(door, 'door', `DR${doorSeq++}`, `${r.name}·门`, r.name, {
-      宽度: '0.95m',
-      门禁: rng.chance(0.8) ? '已授权' : '免密'
-    });
-    interior.add(door.object);
-  }
-  interior.add(...coreMerger.build((k) => MATS[k] ?? MAT.wall));
-
-  // 房间名牌
-  for (const r of rooms) {
-    const cx = (r.rect.x0 + r.rect.x1) / 2;
-    const cz = r.rect.side * ((Math.abs(r.rect.z0) + Math.abs(r.rect.z1)) / 2);
-    const label = makeLabel(r.name, { height: 0.75 });
-    label.position.set(cx, FLOOR_TOP + 2.2, cz);
-    interior.add(label);
-  }
-
-  // ---------- 工位/家具/灯具 ----------
-  const furniture = new GeoMerger();
-  const desks: DeskInst[] = [];
-  const deskInfos: { info: AssetInfo }[] = [];
-  let deskSeq = 1;
-  const lightData: { id: string; x: number; z: number; on: boolean }[] = [];
-  const smokeData: { id: string; status: string }[] = [];
-  const smokePos: THREE.Vector3[] = [];
-  let lightSeq = 1;
-  let smokeSeq = 1;
-
-  const addLightGrid = (
-    x0: number,
-    x1: number,
-    z0: number,
-    z1: number,
-    isCorridor = false
-  ) => {
-    const zs = isCorridor ? [(z0 + z1) / 2] : [z0 + 1.4, z0 + 5.2, z0 + 9];
-    for (let x = x0 + 2; x < x1 - 0.8; x += isCorridor ? 4 : 4.6) {
-      for (const z of zs) {
-        if (z > z1 - 0.8) continue;
-        lightData.push({ id: `${b.id}-F${fid}-L${lightSeq++}`, x, z, on: true });
-      }
-    }
-  };
-  const addSmokeGrid = (
-    x0: number,
-    x1: number,
-    z0: number,
-    z1: number,
-    isCorridor = false
-  ) => {
-    const zs = isCorridor ? [(z0 + z1) / 2] : [z0 + 2, z0 + 8];
-    for (let x = x0 + 2.5; x < x1 - 1; x += 6.5) {
-      for (const z of zs) {
-        if (z > z1 - 1) continue;
-        const id = `${b.id}-F${fid}-S${smokeSeq++}`;
-        smokeData.push({ id, status: 'online' });
-        smokePos.push(new THREE.Vector3(x, ceilY - 0.03, z));
-      }
-    }
-  };
-
-  /** 双排背靠背工位簇 */
-  const addDesks = (
-    x0: number,
-    x1: number,
-    z0: number,
-    z1: number,
-    roomName: string
-  ) => {
-    const cols = Math.floor((x1 - x0 - 1) / 1.75);
-    const rowPairs = Math.floor((z1 - z0 - 1) / 2.1);
-    if (cols < 1 || rowPairs < 1) return;
-    const startX = x0 + (x1 - x0 - cols * 1.75) / 2 + 0.85;
-    const startZ = z0 + (z1 - z0 - rowPairs * 2.1) / 2 + 1.0;
-    for (let r = 0; r < rowPairs; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x = startX + c * 1.75;
-        const zP = startZ + r * 2.1;
-        for (const rot of [Math.PI, 0]) {
-          const z = zP + (rot === Math.PI ? -0.37 : 0.37);
-          if (z < z0 + 0.5 || z > z1 - 0.5) continue;
-          const seq = String(deskSeq++).padStart(3, '0');
-          const id = `${b.id}-F${fid}-D${seq}`;
-          desks.push({ id, x, z, rotY: rot, occupied: false });
-          deskInfos.push({
-            info: makeInfo('desk', id, `${fl} 工位 ${seq}`, roomName, {
-              工位号: `${b.id}-${fl}-${seq}`,
-              部门: roomName,
-              规格: '1.4×0.7m 升降桌'
-            })
-          });
-        }
-      }
-    }
-  };
-
-  const addPlant = (x: number, z: number) => {
-    furniture.add(cylGeo(0.16, 0.13, 0.3, 10), m4(x, FLOOR_TOP + 0.15, z), 'planter');
-    furniture.add(new THREE.SphereGeometry(0.32, 10, 8), m4(x, FLOOR_TOP + 0.62, z), 'plant');
-  };
-  const addSofa = (x: number, z: number, ry: number) => {
-    furniture.add(boxGeo(1.8, 0.32, 0.8), m4(x, FLOOR_TOP + 0.16, z, ry), 'fabric');
-    furniture.add(boxGeo(1.8, 0.42, 0.18), m4(x - Math.sin(ry) * -0.31, FLOOR_TOP + 0.55, z - Math.cos(ry) * 0.31, ry), 'fabricDark');
-  };
-
-  for (const r of rooms) {
-    const { rect, type, name } = r;
-    const x0 = rect.x0;
-    const x1 = rect.x1;
-    const z0 = Math.min(rect.z0, rect.z1);
-    const z1 = Math.max(rect.z0, rect.z1);
-
-    switch (type) {
-      case 'open':
-      case 'noc': {
-        addDesks(x0 + 0.4, x1 - 0.4, z0 + 0.4, z1 - 0.4, name);
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        if (type === 'noc') {
-          for (let i = 0; i < 6; i++) {
-            furniture.add(
-              boxGeo(1.15, 0.7, 0.06),
-              m4(x0 + 1.2 + i * 1.3, FLOOR_TOP + 2.2, rect.side * (inZ - 0.35), rect.side > 0 ? Math.PI : 0),
-              'screen'
-            );
-          }
-        }
-        break;
-      }
-      case 'meeting': {
-        const cx = (x0 + x1) / 2;
-        const cz = (z0 + z1) / 2;
-        furniture.add(boxGeo(2.6, 0.05, 1.2), m4(cx, FLOOR_TOP + 0.72, cz), 'woodLight');
-        furniture.add(boxGeo(0.12, 0.7, 0.9), m4(cx - 1.1, FLOOR_TOP + 0.35, cz), 'dark');
-        furniture.add(boxGeo(0.12, 0.7, 0.9), m4(cx + 1.1, FLOOR_TOP + 0.35, cz), 'dark');
-        for (const s of [-1, 1]) {
-          for (let i = 0; i < 3; i++) {
-            furniture.add(boxGeo(0.46, 0.45, 0.46), m4(cx - 0.8 + i * 0.8, FLOOR_TOP + 0.24, cz + s * 0.85), 'fabricDark');
-            furniture.add(boxGeo(0.46, 0.5, 0.06), m4(cx - 0.8 + i * 0.8, FLOOR_TOP + 0.6, cz + s * 1.05), 'fabricDark');
-          }
-        }
-        furniture.add(
-          boxGeo(1.7, 1.0, 0.06),
-          m4(cx, FLOOR_TOP + 1.7, rect.side * (Math.abs(z1) - 0.35), rect.side > 0 ? Math.PI : 0),
-          'screen'
-        );
-        addPlant(x0 + 0.5, z0 + 0.5);
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-      case 'manager': {
-        const cx = (x0 + x1) / 2;
-        const cz = (z0 + z1) / 2;
-        furniture.add(boxGeo(1.7, 0.05, 0.85), m4(cx, FLOOR_TOP + 0.74, cz - 0.6), 'wood');
-        furniture.add(boxGeo(0.1, 0.72, 0.7), m4(cx - 0.75, FLOOR_TOP + 0.36, cz - 0.6), 'dark');
-        furniture.add(boxGeo(0.1, 0.72, 0.7), m4(cx + 0.75, FLOOR_TOP + 0.36, cz - 0.6), 'dark');
-        furniture.add(boxGeo(0.5, 0.45, 0.5), m4(cx, FLOOR_TOP + 0.24, cz + 0.15), 'fabricDark');
-        addSofa(cx - 1.2, z1 - 0.8, 0);
-        addPlant(x1 - 0.6, z0 + 0.6);
-        furniture.add(boxGeo(1.2, 1.1, 0.4), m4(x1 - 0.9, FLOOR_TOP + 0.55, cz), 'wood');
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-      case 'lounge': {
-        const cx = (x0 + x1) / 2;
-        const cz = (z0 + z1) / 2;
-        addSofa(cx - 1.4, cz, 0);
-        addSofa(cx + 1.4, cz, 0);
-        furniture.add(boxGeo(0.9, 0.3, 0.5), m4(cx, FLOOR_TOP + 0.15, cz + 1.1), 'woodLight');
-        addPlant(x0 + 0.5, z1 - 0.6);
-        furniture.add(boxGeo(0.5, 1.1, 0.5), m4(x1 - 0.6, FLOOR_TOP + 0.55, z0 + 0.7), 'metal');
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-      case 'rack': {
-        const rows = Math.floor((z1 - z0 - 1.2) / 1.5);
-        for (let rr = 0; rr < rows; rr++) {
-          const rz = z0 + 0.9 + rr * 1.5;
-          const front = rr % 2 === 0 ? 1 : -1;
-          const n = Math.floor((x1 - x0 - 0.8) / 1.12);
-          for (let i = 0; i < n; i++) {
-            const rx = x0 + 0.6 + i * 1.12;
-            rackData.push({ x: rx, z: rz, rotY: front > 0 ? 0 : Math.PI });
-            for (const ly of [0.55, 1.1, 1.65]) {
-              ledData.push({
-                x: rx,
-                z: rz + front * 0.32,
-                y: ly,
-                rotY: front > 0 ? 0 : Math.PI,
-                c: rng.chance(0.7) ? 0x27e06c : 0x19b9d8
-              });
-            }
-          }
-        }
-        furniture.add(boxGeo(1.6, 2.2, 0.8), m4(x0 + 1.0, FLOOR_TOP + 1.1, z1 - 0.7), 'white');
-        furniture.add(boxGeo(1.6, 2.2, 0.8), m4(x1 - 1.0, FLOOR_TOP + 1.1, z1 - 0.7), 'white');
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-      case 'lab': {
-        const rows = Math.floor((z1 - z0 - 1.2) / 2.2);
-        for (let rr = 0; rr < rows; rr++) {
-          const rz = z0 + 1.1 + rr * 2.2;
-          const len = x1 - x0 - 1.6;
-          furniture.add(boxGeo(len, 0.06, 1.2), m4((x0 + x1) / 2, FLOOR_TOP + 0.85, rz), 'white');
-          furniture.add(boxGeo(0.08, 0.85, 1.0), m4(x0 + 0.9, FLOOR_TOP + 0.42, rz), 'metal');
-          furniture.add(boxGeo(0.08, 0.85, 1.0), m4(x1 - 0.9, FLOOR_TOP + 0.42, rz), 'metal');
-          for (let s = 0; s < Math.floor(len / 1.5); s++) {
-            furniture.add(cylGeo(0.18, 0.18, 0.55, 10), m4(x0 + 1.4 + s * 1.5, FLOOR_TOP + 0.28, rz + 0.9), 'dark');
-          }
-        }
-        furniture.add(boxGeo(0.9, 2.0, 0.7), m4(x1 - 0.7, FLOOR_TOP + 1.0, z0 + 0.6), 'metal');
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-      case 'hall': {
-        furniture.add(boxGeo(9, 0.45, 4.2), m4((x0 + x1) / 2, FLOOR_TOP + 0.22, z0 + 2.6), 'woodLight');
-        furniture.add(boxGeo(6, 2.8, 0.12), m4((x0 + x1) / 2, FLOOR_TOP + 1.7, z0 + 0.6), 'screen');
-        const rows = Math.floor((z1 - z0 - 6) / 1.1);
-        const seats = Math.floor((x1 - x0 - 2) / 0.62);
-        for (let rr = 0; rr < rows; rr++) {
-          const rz = z0 + 5.4 + rr * 1.1;
-          for (let s = 0; s < seats; s++) {
-            const sx = x0 + 1.3 + s * 0.62;
-            furniture.add(boxGeo(0.5, 0.45, 0.5), m4(sx, FLOOR_TOP + 0.23, rz), 'fabric');
-            furniture.add(boxGeo(0.5, 0.5, 0.07), m4(sx, FLOOR_TOP + 0.62, rz - 0.22), 'fabricDark');
-          }
-        }
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-      case 'lobby': {
-        const cx = (x0 + x1) / 2;
-        furniture.add(boxGeo(2.6, 1.05, 0.8), m4(cx, FLOOR_TOP + 0.52, z0 + 1.6), 'woodLight');
-        for (let i = 0; i < 3; i++) {
-          furniture.add(boxGeo(0.1, 0.95, 1.2), m4(cx + 2.2 + i * 0.9, FLOOR_TOP + 0.48, z1 - 2), 'metal');
-        }
-        addSofa(cx - 3.5, z1 - 1.4, 0);
-        addSofa(cx + 3.5, z1 - 1.4, 0);
-        addPlant(x0 + 0.8, z0 + 1.2);
-        addPlant(x1 - 0.8, z0 + 1.2);
-        addLightGrid(x0, x1, z0, z1);
-        addSmokeGrid(x0, x1, z0, z1);
-        break;
-      }
-    }
-    // 每个房间一个环境传感器（装在走廊墙内侧）
-    const senRot = rect.side > 0 ? Math.PI : 0;
-    const sen = makeSensor(new THREE.Vector3((x0 + x1) / 2 + 0.4, FLOOR_TOP, rect.side * 1.14), senRot);
-    registerAsset(sen, 'sensor', `SE-${roomSeq++}`, `${name}·环境传感器`, name, { 类型: '温湿度 / CO₂' });
-    interior.add(sen.object);
-  }
-
-  // 走廊
-  addLightGrid(-inX + 1, coreX0 - 0.5, -1.1, 1.1, true);
-  addSmokeGrid(-inX + 1, coreX0, -1.1, 1.1, true);
-  furniture.add(
-    boxGeo(coreX0 + inX - 1.2, 0.021, 2.4),
-    m4((-inX + coreX0) / 2, FLOOR_TOP - 0.005, 0),
-    'carpet'
-  );
-
-  // ---------- 实例化网格 ----------
-  const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
-  let refreshDeskRef: ((i: number) => void) | null = null;
-
-  if (desks.length) {
-    const deskGeo = mergeGeos([
-      boxGeo(1.4, 0.05, 0.7).translate(0, 0.43, 0),
-      boxGeo(0.05, 0.41, 0.66).translate(-0.66, 0.21, 0),
-      boxGeo(0.05, 0.41, 0.66).translate(0.66, 0.21, 0),
-      boxGeo(1.3, 0.3, 0.04).translate(0, 0.35, -0.3)
-    ]);
-    const deskMesh = new THREE.InstancedMesh(deskGeo, MAT.woodLight, desks.length);
-    const chairGeo = mergeGeos([
-      boxGeo(0.46, 0.06, 0.46).translate(0, 0.42, 0),
-      boxGeo(0.44, 0.48, 0.06).translate(0, 0.68, -0.2),
-      boxGeo(0.06, 0.4, 0.06).translate(0, 0.2, 0),
-      boxGeo(0.42, 0.04, 0.05).translate(0, 0.02, 0),
-      boxGeo(0.05, 0.04, 0.42).translate(0, 0.02, 0)
-    ]);
-    const chairMesh = new THREE.InstancedMesh(chairGeo, MAT.fabricDark, desks.length);
-    const monBodyGeo = mergeGeos([
-      boxGeo(0.25, 0.02, 0.18).translate(0, 0.46, -0.22),
-      boxGeo(0.04, 0.3, 0.04).translate(0, 0.6, -0.22)
-    ]);
-    const monBodyMesh = new THREE.InstancedMesh(monBodyGeo, MAT.dark, desks.length);
-    const monScreenMesh = new THREE.InstancedMesh(
-      boxGeo(0.56, 0.34, 0.025).translate(0, 0.78, -0.2),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      desks.length
-    );
-    const topTints = [0xb5906c, 0xa8b4bd, 0xc9b295, 0x9aa8a0];
-    desks.forEach((d, i) => {
-      dummy.position.set(d.x, FLOOR_TOP, d.z);
-      dummy.rotation.set(0, d.rotY, 0);
-      dummy.updateMatrix();
-      deskMesh.setMatrixAt(i, dummy.matrix);
-      chairMesh.setMatrixAt(i, dummy.matrix);
-      monBodyMesh.setMatrixAt(i, dummy.matrix);
-      monScreenMesh.setMatrixAt(i, dummy.matrix);
-      deskMesh.setColorAt(i, color.setHex(topTints[i % topTints.length]));
-      monScreenMesh.setColorAt(i, color.setHex(0x141a22));
-      deskIdxById.set(d.id, i);
-    });
-    deskMesh.castShadow = true;
-    chairMesh.castShadow = true;
-    monBodyMesh.castShadow = true;
-    interior.add(deskMesh, chairMesh, monBodyMesh, monScreenMesh);
-    instPicks.push({ mesh: deskMesh, resolve: (i) => desks[i]?.id ?? '' });
-
-    function refreshDesk(i: number) {
-      const d = desks[i];
-      if (!d) return;
-      const ox = Math.sin(d.rotY) * 0.52;
-      const oz = Math.cos(d.rotY) * 0.52;
-      dummy.position.set(d.x + ox, FLOOR_TOP, d.z + oz);
-      dummy.rotation.set(0, d.rotY, 0);
-      dummy.updateMatrix();
-      chairMesh.setMatrixAt(i, dummy.matrix);
-      chairMesh.instanceMatrix.needsUpdate = true;
-      monScreenMesh.setColorAt(i, color.setHex(d.occupied ? 0x9fdcff : 0x141a22));
-      if (monScreenMesh.instanceColor) monScreenMesh.instanceColor.needsUpdate = true;
-    }
-    refreshDeskRef = refreshDesk;
-  }
-
-  for (const di of deskInfos) assets.push({ info: di.info });
-
-  // 灯具
-  if (lightData.length) {
-    const lightMesh = new THREE.InstancedMesh(
-      boxGeo(0.6, 0.05, 0.6),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      lightData.length
-    );
-    lightData.forEach((l, i) => {
-      dummy.position.set(l.x, ceilY - 0.04, l.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.updateMatrix();
-      lightMesh.setMatrixAt(i, dummy.matrix);
-      lightMesh.setColorAt(i, color.setHex(0xfff3d6));
-      lightById.set(l.id, i);
-    });
-    interior.add(lightMesh);
-    instPicks.push({ mesh: lightMesh, resolve: (i) => lightData[i]?.id ?? '' });
-    for (const l of lightData) {
-      assets.push({
-        info: makeInfo('light', l.id, `${fl}-照明灯 ${l.id.split('-L')[1]}`, undefined, {
-          型号: 'LED 600×600 面板灯',
-          功率: '36W'
-        })
-      });
-    }
-
-    var lightMeshRef = lightMesh;
-  }
-
-  // 烟感
-  if (smokePos.length) {
-    const smokeGeo = mergeGeos([
-      cylGeo(0.09, 0.1, 0.035, 14),
-      new THREE.SphereGeometry(0.022, 6, 6).translate(0, -0.03, 0)
-    ]);
-    var smokeMeshRef = new THREE.InstancedMesh(
-      smokeGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      smokePos.length
-    );
-    smokePos.forEach((p, i) => {
-      dummy.position.copy(p);
-      dummy.rotation.set(0, 0, 0);
-      dummy.updateMatrix();
-      smokeMeshRef.setMatrixAt(i, dummy.matrix);
-      smokeMeshRef.setColorAt(i, color.setHex(0xe8f5ee));
-      smokeIdxById.set(smokeData[i].id, i);
-    });
-    interior.add(smokeMeshRef);
-    instPicks.push({ mesh: smokeMeshRef, resolve: (i) => smokeData[i]?.id ?? '' });
-    for (const s of smokeData) {
-      assets.push({
-        info: makeInfo('smokeDetector', s.id, `${fl}-烟感 ${s.id.split('-S')[1]}`, undefined, {
-          型号: 'JTY-GD-3000'
-        })
-      });
-    }
-  }
-
-  // 机柜（数据中心）
-  if (rackData.length) {
-    const rackMesh = new THREE.InstancedMesh(boxGeo(1.0, 2.0, 0.62), MAT.rack, rackData.length);
-    rackData.forEach((rk, i) => {
-      dummy.position.set(rk.x, FLOOR_TOP + 1.0, rk.z);
-      dummy.rotation.set(0, rk.rotY, 0);
-      dummy.updateMatrix();
-      rackMesh.setMatrixAt(i, dummy.matrix);
-    });
-    rackMesh.castShadow = true;
-    interior.add(rackMesh);
-    ledMesh = new THREE.InstancedMesh(
-      boxGeo(0.9, 0.05, 0.02),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      ledData.length
-    );
-    ledData.forEach((led, i) => {
-      dummy.position.set(led.x, led.y, led.z);
-      dummy.rotation.set(0, led.rotY, 0);
-      dummy.updateMatrix();
-      ledMesh!.setMatrixAt(i, dummy.matrix);
-      ledMesh!.setColorAt(i, color.setHex(led.c));
-    });
-    interior.add(ledMesh);
-  }
-
-  // ---------- 消防与安防布置 ----------
-  const extPosList = [-inX + 1.2, coreX0 - 1.5];
-  if (b.w > 40) extPosList.push((-inX + coreX0) / 2);
-  for (const ex of extPosList) {
-    const side = ex > 0 ? -1 : 1;
-    const ext = makeFireExtinguisher(new THREE.Vector3(ex, FLOOR_TOP, side * 1.05), 0);
-    registerAsset(ext, 'fireExtinguisher', `FE-${extSeq++}`, `${fl}-灭火器`, undefined, {
-      型号: 'MFZ/ABC4',
-      压力: '正常',
-      下次检验: '2027-06'
-    });
-    interior.add(ext.object);
-  }
-  const hydPosList = [-inX + 8, (-inX + coreX0) / 2, coreX0 - 6];
-  for (const hx of hydPosList) {
-    if (hx > coreX0 - 2) continue;
-    const side = rng.chance(0.5) ? 1 : -1;
-    const hyd = makeHydrant(new THREE.Vector3(hx, FLOOR_TOP, side * 1.04), side > 0 ? Math.PI : 0);
-    registerAsset(hyd, 'hydrant', `HY-${hydSeq++}`, `${fl}-消火栓`, undefined, {
-      型号: 'SN65W',
-      水压: '0.80MPa'
-    });
-    interior.add(hyd.object);
-    const ap = makeAlarmPoint(new THREE.Vector3(hx + 0.7, FLOOR_TOP, side * 1.1), side > 0 ? Math.PI : 0);
-    registerAsset(ap, 'alarmPoint', `AP-${apSeq++}`, `${fl}-手动报警按钮`, undefined, {
-      回路: `AL${rng.int(1, 8)}`
-    });
-    interior.add(ap.object);
-  }
-  const exits: [number, number, number][] = [
-    [coreX0 - 0.2, 0, Math.PI / 2],
-    [-inX + 0.8, 0, -Math.PI / 2]
-  ];
-  for (const [ex, ez, er] of exits) {
-    const es = makeExitSign(new THREE.Vector3(ex, ceilY - 2.5, ez), er);
-    registerAsset(es, 'exitSign', `EX-${exSeq++}`, `${fl}-疏散指示`, undefined, { 电池续航: '90min' });
-    interior.add(es.object);
-  }
-  const esCore = makeExitSign(new THREE.Vector3(coreX0 + 1.5, ceilY - 2.5, shaftZA - 1.6), 0);
-  registerAsset(esCore, 'exitSign', `EX-${exSeq++}`, `${fl}-电梯厅疏散指示`, undefined, {
-    电池续航: '90min'
-  });
-  interior.add(esCore.object);
-  const cctvList: [number, number, number][] = [
-    [-inX + 0.6, 1.05, Math.PI / 2],
-    [coreX0 - 0.6, -1.05, -Math.PI / 2],
-    [coreX0 + 1.2, shaftZA - 1.9, 0]
-  ];
-  for (const [cx, cz, cr] of cctvList) {
-    const cam = makeCCTV(new THREE.Vector3(cx, 0, cz), cr);
-    registerAsset(cam, 'cctv', `CC-${ccSeq++}`, `${fl}-监控摄像头`, undefined, {
-      分辨率: '1080P',
-      在线: '是'
-    });
-    interior.add(cam.object);
-  }
-
-  // 应急照明点光池（floor 模式启用）
-  const pool = lightData.slice(0, 6).map((l) => {
-    const pl = new THREE.PointLight(0xffe9c4, 0, 11, 1.8);
-    pl.position.set(l.x, ceilY - 0.4, l.z);
-    interior.add(pl);
-    return pl;
-  });
-
-  // ---------- 状态与动画 ----------
-  function applyState(id: string, s: AssetState): void {
-    const h = handleById.get(id);
-    if (h) {
-      h.applyState(s);
-      return;
-    }
-    const li = lightById.get(id);
-    if (li !== undefined && lightData[li]) {
-      lightData[li].on = s.on ?? true;
-      if (lightMeshRef) {
-        lightMeshRef.setColorAt(li, color.setHex(s.on ?? true ? 0xfff3d6 : 0x2b2f36));
-        if (lightMeshRef.instanceColor) lightMeshRef.instanceColor.needsUpdate = true;
-      }
-      return;
-    }
-    const di = deskIdxById.get(id);
-    if (di !== undefined) {
-      const d = desks[di];
-      if (d) d.occupied = s.occupied ?? false;
-      refreshDeskRef?.(di);
-      return;
-    }
-    const si = smokeIdxById.get(id);
-    if (si !== undefined && smokeMeshRef) {
-      smokeData[si].status = s.status ?? 'online';
-      smokeMeshRef.setColorAt(
-        si,
-        color.setHex(s.status === 'alarm' ? 0xff3222 : s.status === 'offline' ? 0x777777 : 0xe8f5ee)
-      );
-      if (smokeMeshRef.instanceColor) smokeMeshRef.instanceColor.needsUpdate = true;
-    }
-  }
-
-  let ledTimer = 0;
-  function update(dt: number, t: number, env: PropEnv): void {
-    for (const h of handleById.values()) h.tick?.(dt, t, env);
-    if (ledMesh) {
-      ledTimer += dt;
-      if (ledTimer > 0.35) {
-        ledTimer = 0;
-        for (let k = 0; k < 10; k++) {
-          const i = Math.floor(Math.random() * ledData.length);
-          const blink = Math.random();
-          if (ledData[i])
-            ledMesh!.setColorAt(i, color.setHex(blink < 0.5 ? 0x27e06c : blink < 0.85 ? 0x19b9d8 : 0x223322));
-        }
-        if (ledMesh.instanceColor) ledMesh.instanceColor.needsUpdate = true;
-      }
-    }
-  }
-
-  function setActive(on: boolean): void {
-    interior.visible = on;
-    ceiling.visible = !on; // 楼层模式隐藏吊顶，便于俯瞰
-    pool.forEach((p) => (p.intensity = on ? 0.55 : 0));
-  }
-
-  return {
-    group,
-    interior,
-    assets,
-    instPicks,
-    shaftDoors,
-    shaftStops,
-    setActive,
-    applyState,
-    update
-  };
+  let ledTimer=0;
+  function update(dt:number,time:number,env:PropEnv){for(const h of handles.values())h.tick?.(dt,time,env);if(rackLED){ledTimer+=dt;if(ledTimer>.5){ledTimer=0;for(let i=0;i<racks.length;i++)rackLED.setColorAt(i,color.setHex((i+Math.floor(time*2))%5===0?0x456e6d:0x6eb991));if(rackLED.instanceColor)rackLED.instanceColor.needsUpdate=true;}}}
+  function setActive(on:boolean){interior.visible=on;architecture.setCutaway(on);pools.forEach(light=>{light.intensity=on?.42:0;});}
+  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,applyState,update};
 }
