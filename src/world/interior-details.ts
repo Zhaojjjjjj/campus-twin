@@ -1,7 +1,7 @@
 /** Architectural fit-out and local contact depth; batched, shared and deliberately non-interactive. */
 import * as THREE from 'three';
 import type { BuildingCfg } from '../config/campus';
-import type { InteriorPlan } from './interior-plan';
+import type { InteriorPlan, PlannedRoom } from './interior-plan';
 import type { FurniturePlacement } from './interior-furniture';
 import { GeoMerger, MAT, m4 } from './props';
 import { furnishingMaterial } from './interior-materials';
@@ -40,7 +40,7 @@ export function buildContactShadows(placements: FurniturePlacement[]): THREE.Ins
   supports.forEach((p, index) => {
     dummy.position.set(p.x, TOP + .035, p.z);
     dummy.rotation.set(0, p.rotY ?? 0, 0);
-    dummy.scale.set(p.w * 1.08, 1, p.d * 1.08);
+    dummy.scale.set(p.localW * 1.08, 1, p.localD * 1.08);
     dummy.updateMatrix(); mesh.setMatrixAt(index, dummy.matrix);
   });
   mesh.computeBoundingBox(); mesh.computeBoundingSphere();
@@ -49,7 +49,7 @@ export function buildContactShadows(placements: FurniturePlacement[]): THREE.Ins
   return mesh;
 }
 
-export function buildInteriorServices(b: BuildingCfg, plan: InteriorPlan): THREE.Group {
+export function buildInteriorServices(b: BuildingCfg, plan: InteriorPlan, fixtures: readonly { x: number; z: number; room?: PlannedRoom }[]): THREE.Group {
   const result = new THREE.Group(); result.name = 'interior-architectural-details';
   const ceiling = new THREE.Group(); ceiling.name = 'interior-ceiling-services';
   ceiling.userData.detailKinds = ['linear-diffuser', 'ceiling-cove', 'suspension-rods'];
@@ -70,16 +70,6 @@ export function buildInteriorServices(b: BuildingCfg, plan: InteriorPlan): THREE
     block(top, 'vent', cx, y - .112, back, Math.min(span - .12, 3.8), .014, .065);
     block(top, 'plaster', cx, y - .12, back, Math.min(span - .12, 3.8), .014, .014);
     block(top, 'diffuser', cx, y - .107, back + .145, span - .12, .018, .022);
-    // The panel lights are supported at their actual authored grid coordinates.
-    const nx = Math.max(1, Math.round(w / 4)), nz = Math.max(1, Math.round(d / 4));
-    for (let iz = 0; iz < nz; iz++) {
-      const z = r.z0 + (iz + .5) * d / nz;
-      block(top, 'metal', cx, b.floorH - .17, z, w - .4, .022, .024);
-      for (let ix = 0; ix < nx; ix++) {
-        const x = r.x0 + (ix + .5) * w / nx;
-        for (const side of [-1, 1]) block(top, 'metal', x + side * .22, b.floorH - .27, z, .007, .19, .007);
-      }
-    }
     if (r.kind === 'rack' || r.kind === 'utility' || r.kind === 'workshop') {
       // Open ladder tray with small service conduits; no solid lid over the room.
       for (const offset of [-.17, .17]) block(top, 'metal', cx, y - .16, back + .48 + offset, span, .08, .028);
@@ -98,11 +88,24 @@ export function buildInteriorServices(b: BuildingCfg, plan: InteriorPlan): THREE
       for (let i = 0; i < count; i++) block(wall, acoustic ? 'fabric' : 'timber', r.x1 + .002, TOP + 1.5, cz + (i - (count - 1) / 2) * .16, .035, 2.35, acoustic ? .13 : .07);
     }
   }
+  // Fixture positions come from floor.ts, including the corridor lights.
+  const rows = new Map<string, { z: number; x0: number; x1: number }>();
+  for (const fixture of fixtures) {
+    const { x, z, room } = fixture;
+    for (const side of [-1, 1]) block(top, 'metal', x + side * .22, b.floorH - .27, z, .007, .19, .007);
+    const key = `${room?.id ?? 'corridor'}:${z}`;
+    const x0 = room ? room.x0 + .2 : x - .38, x1 = room ? room.x1 - .2 : x + .38;
+    const row = rows.get(key);
+    if (row) { row.x0 = Math.min(row.x0, x0); row.x1 = Math.max(row.x1, x1); }
+    else rows.set(key, { z, x0, x1 });
+  }
+  for (const { z, x0, x1 } of rows.values()) block(top, 'metal', (x0 + x1) / 2, b.floorH - .17, z, x1 - x0, .022, .024);
   for (const [batch, group, prefix] of [[top, ceiling, 'interior-ceiling'], [wall, features, 'interior-lining']] as const) {
     for (const mesh of batch.build(key => materials[key])) {
       mesh.name = `${prefix}-${mesh.name}`;
       mesh.castShadow = mesh.material !== diffuser;
       mesh.receiveShadow = true;
+      mesh.raycast = () => {};
       group.add(mesh);
     }
   }

@@ -6,7 +6,8 @@ import type { InteriorPalette, PlannedRoom, PlanRect } from './interior-plan';
 import { curvedBackGeometry } from './furniture-geometry';
 import { furnishingMaterial, monitorMaterial } from './interior-materials';
 
-export type FurniturePlacement = { kind: string; roomId: string; x: number; z: number; w: number; d: number; rotY?: number; blocking?: boolean };
+/** w/d are floor-axis bounds for collision; localW/localD retain the authored footprint. */
+export type FurniturePlacement = { kind: string; roomId: string; x: number; z: number; w: number; d: number; localW: number; localD: number; rotY?: number; blocking?: boolean };
 export type Workstation = { x: number; z: number; rotY: number };
 export type RackPlacement = { x: number; z: number; rotY: number };
 
@@ -159,7 +160,7 @@ export function furnishRoom(room: PlannedRoom, palette: InteriorPalette): {
     if (!contains(bounds, footprint) || !bays.some(b => contains(b, footprint)) ||
       overlaps(footprint, room.door.clearance, 0.06) ||
       (blocking && occupied.some(other => overlaps(footprint, other, GAP)))) return false;
-    placements.push({ kind, roomId: room.id, x, z, w: worldW, d: worldD, rotY, blocking });
+    placements.push({ kind, roomId: room.id, x, z, w: worldW, d: worldD, localW: w, localD: d, rotY, blocking });
     if (blocking) occupied.push(footprint);
     batch.mark(kind);
     return true;

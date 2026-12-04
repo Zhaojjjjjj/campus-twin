@@ -17,7 +17,7 @@ export interface FloorBuild {
   assets: { info: AssetInfo; handle?: PropHandle }[]; instPicks: InstPick[];
   shaftDoors: { setOpening(k: number): void; pickId: string }[];
   shaftStops: { x: number; z: number }[];
-  setActive(on: boolean): void; applyState(id: string, state: AssetState): void;
+  setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
   update(dt: number, time: number, env: PropEnv): void;
 }
 const TOP = 0.3;
@@ -226,7 +226,6 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   for(const mesh of decor.build(key=>decorMaterials.get(key)!)){mesh.name='interior-furniture-batch';mesh.castShadow=true;mesh.receiveShadow=true;furniture.add(mesh);}
   furniture.userData.detailKinds=[...detailKinds];interior.add(furniture);
   group.userData.furniturePlacements=placements;
-  interior.add(buildContactShadows(placements), buildInteriorServices(b, plan));
   for(const corridor of plan.corridors){
     const length=corridor.x1-corridor.x0,depth=corridor.z1-corridor.z0;
     const n=Math.max(1,Math.round(Math.max(length,depth)/4));
@@ -236,6 +235,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
       if(!lightData.some(p=>Math.hypot(p.x-x,p.z-z)<1))lightData.push({id:`${prefix}-L${lightData.length+1}`,x,z});
     }
   }
+  interior.add(buildContactShadows(placements), buildInteriorServices(b, plan, lightData));
   const dummy=new THREE.Object3D(),color=new THREE.Color();
   const meshInstances=(geometry:THREE.BufferGeometry,material:THREE.Material,points:{x:number;z:number;rotY?:number}[],y:number)=>{
     const mesh=new THREE.InstancedMesh(geometry,material,points.length);
@@ -314,8 +314,10 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   }
   register('exitSign','EX-3',`${fid}F-电梯厅疏散指示`,makeExitSign(new THREE.Vector3(plan.coreX+1.5,ceilY-2.45,.3)),undefined,{电池续航:'90min（示例）'});
   register('cctv','CC-3',`${fid}F-电梯厅摄像头`,makeCCTV(new THREE.Vector3(plan.coreX+1.2,Math.max(0,ceilY-3.15),.6),0));
-  let active = false;
+  let active: boolean | undefined;
+  let lighting = false;
   const lightOn = lightData.map(() => true);
+  let enabledCount = lightOn.length;
   const pools = [-.30, 0, .30].map((fraction, zone) => {
     const light = new THREE.PointLight(0xffecd6, 0, Math.max(b.w, b.d) * .72, 2);
     light.name = 'interior-light-pool';
@@ -323,17 +325,33 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     interior.add(light); return light;
   });
   const updateLightPools = () => {
-    const ratio = lightOn.filter(Boolean).length / Math.max(1, lightOn.length);
-    pools.forEach(light => { light.intensity = active ? 23 * ratio : 0; });
+    const ratio = enabledCount / Math.max(1, lightOn.length);
+    pools.forEach(light => { light.intensity = lighting ? 23 * ratio : 0; });
   };
   function applyState(id:string,state:AssetState){
     const handle=handles.get(id);if(handle){handle.applyState(state);return;}
-    const li=lightById.get(id);if(li!==undefined){lightOn[li]=state.on??true;lamps.setColorAt(li,color.setHex(lightOn[li]?0xffedc8:0x38413e));if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;updateLightPools();return;}
+    const li=lightById.get(id);
+    if(li!==undefined){
+      const on=state.on??true;
+      if(lightOn[li]===on)return;
+      lightOn[li]=on;enabledCount+=on?1:-1;
+      lamps.setColorAt(li,color.setHex(on?0xffedc8:0x38413e));
+      if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;
+      if(lighting)updateLightPools();
+      return;
+    }
     const di=deskById.get(id);if(di!==undefined){desks[di].occupied=state.occupied??false;refreshDesk(di);return;}
     const si=smokeById.get(id);if(si!==undefined){smoke.setColorAt(si,color.setHex(state.status==='alarm'?0xe95a46:state.status==='offline'?0x808781:0xe9ece3));if(smoke.instanceColor)smoke.instanceColor.needsUpdate=true;}
   }
   let ledTimer=0;
   function update(dt:number,time:number,env:PropEnv){for(const h of handles.values())h.tick?.(dt,time,env);if(rackLED){ledTimer+=dt;if(ledTimer>.5){ledTimer=0;for(let i=0;i<racks.length;i++)rackLED.setColorAt(i,color.setHex((i+Math.floor(time*2))%5===0?0x456e6d:0x6eb991));if(rackLED.instanceColor)rackLED.instanceColor.needsUpdate=true;}}}
-  function setActive(on:boolean){active=on;interior.visible=on;architecture.setCutaway(on);updateLightPools();}
+  function setActive(on:boolean, lightPools=on){
+    const nextLighting=on&&lightPools;
+    if(active===on&&lighting===nextLighting)return;
+    if(active!==on){interior.visible=on;architecture.setCutaway(on);}
+    active=on;lighting=nextLighting;
+    pools.forEach(light=>{light.visible=lighting;});
+    updateLightPools();
+  }
   return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,applyState,update};
 }

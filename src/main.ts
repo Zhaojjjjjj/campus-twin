@@ -118,10 +118,13 @@ function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[]) {
   engine.flyTo(center.clone().add(direction.multiplyScalar(distance * 1.04)), center, duration);
 }
 
-function resetView(duration = 1.0) {
+function clearRoomFocus() {
+  setRoomLabels(true);
   currentRoom = '';
   hud.setRoom('');
-  setRoomLabels(true);
+}
+function resetView(duration = 1.0) {
+  clearRoomFocus();
   engine.scene.updateMatrixWorld(true);
   if (mode === 'floor' && currentBuilding) {
     const b = currentBuilding.cfg;
@@ -183,6 +186,7 @@ function syncScene() {
 function enterBuilding(id: string) {
   const building = buildings.find(b => b.cfg.id === id);
   if (!building) return;
+  clearRoomFocus();
   clearSelection();
   currentBuilding?.setMode('campus');
   currentBuilding = building;
@@ -201,6 +205,7 @@ function openBuilding(id: string) {
 }
 function enterFloor(index: number) {
   if (!currentBuilding || !Number.isInteger(index) || index < 0 || index >= currentBuilding.cfg.floors) return;
+  clearRoomFocus();
   clearSelection();
   mode = 'floor';
   currentFloor = index;
@@ -211,6 +216,7 @@ function enterFloor(index: number) {
 }
 function goBuildingLevel() {
   if (!currentBuilding) return;
+  clearRoomFocus();
   clearSelection();
   mode = 'building';
   currentFloor = -1;
@@ -221,6 +227,7 @@ function goBuildingLevel() {
   resetView();
 }
 function goCampus() {
+  clearRoomFocus();
   clearSelection();
   currentBuilding?.setMode('campus');
   currentBuilding = null;

@@ -267,8 +267,6 @@ function saveLog(event) {
   if (!logForm.reportValidity()) return;
   const data = new FormData(logForm);
   const result = journal.add({ place, distance: Number(data.get('distance')), tide: data.get('tide') === '' ? null : Number(data.get('tide')) });
-  totalDistance = result.total;
-  animateDistance();
   logDialog.close();
   logForm.reset();
   setView('footprints');
@@ -325,6 +323,15 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !logDialog.open && shell.dataset.currentView === 'place') backToExplore();
 });
 
+// Subscribe only once app state is ready: initialization diagnostics may show a toast.
+// Local saves and cross-tab appends use the same synchronous animation target update.
+journal.subscribe(({ total, notice }) => {
+  if (total !== totalDistance) {
+    totalDistance = total;
+    animateDistance();
+  }
+  if (notice) showToast(notice);
+});
 updateMapSelection(placeCards.find(card => card.dataset.placeId === 'lighthouse-loop'));
 finishDistance();
 updatePlaces(true);

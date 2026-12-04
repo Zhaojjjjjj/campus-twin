@@ -97,13 +97,17 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
   let explodeTarget = 0;
   const gap = cfg.floorH;
 
+  let visibilityKey = '';
   function visibility() {
     const expanded = mode === 'building' && explode > 0.01;
+    const key = `${mode}:${activeFloor}:${expanded}`;
+    if (key === visibilityKey) return;
+    visibilityKey = key;
     facade.group.visible = mode !== 'floor' && !expanded;
     floors.forEach((floor, i) => {
       const active = expanded || (mode === 'floor' && i === activeFloor);
       floor.group.visible = active;
-      floor.setActive(active);
+      floor.setActive(active, active && !expanded);
       floorLabels[i].visible = expanded;
     });
   }
