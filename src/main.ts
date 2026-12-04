@@ -8,8 +8,8 @@ import { buildBuilding, type BuildingBuild } from './world/building';
 import type { PropHandle } from './world/props';
 import { store } from './data/store';
 import { MockTwinSource } from './data/mockSource';
-import { RestTwinSource, WsTwinSource } from './data/remoteSource';
-import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState } from './data/types';
+import { RestTwinSource, WsTwinSource, UnavailableTwinSource } from './data/remoteSource';
+import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth } from './data/types';
 import { createHud } from './ui/hud';
 import { renderDetail, type DetailButton } from './ui/detail';
 import type { InteriorPlan, PlannedRoom } from './world/interior-plan';
@@ -31,7 +31,7 @@ for (const building of buildings) {
   engine.scene.add(building.group);
   for (const floor of building.floors) {
     for (const asset of floor.assets) {
-      store.register(asset.info, { status: 'online' });
+      store.register(asset.info);
       if (asset.handle) handles.set(asset.info.id, asset.handle);
       store.on(asset.info.id, state => building.applyState(asset.info.id, state));
     }
@@ -67,7 +67,17 @@ const hud = createHud(document.getElementById('ui') as HTMLElement, {
   onRoom: focusRoom,
   onHome: goCampus,
   onBuildingLevel: goBuildingLevel,
-  onAlarm: () => store.injectAlarm(!store.alarmActive),
+  onAlarm() {
+    const report = (receipt: CommandReceipt | void) => {
+      if (receipt?.status === 'failed') hud.pushLog(`演练未启动：${receipt.reason || '请求失败，结果未确认'}`);
+    };
+    try {
+      const result = store.injectAlarm(!store.drillActive);
+      if (result && typeof (result as Promise<CommandReceipt>).then === 'function') {
+        void Promise.resolve(result).then(report, error => report({ status: 'failed', reason: error instanceof Error ? error.message : '请求失败，结果未确认' }));
+      } else report(result as CommandReceipt | void);
+    } catch (error) { report({ status: 'failed', reason: error instanceof Error ? error.message : '请求失败，结果未确认' }); }
+  },
   onExplode: toggleExploded,
   onTime(hour) { engine.setTimeOfDay(hour); hud.setClock(formatTime(hour)); },
   onView(next) { view = next; hud.setView(next); resetView(); },
@@ -85,15 +95,25 @@ hud.setView('perspective');
 hud.setClock('10:00');
 store.onLog(text => hud.pushLog(text));
 store.onAlarm(on => hud.alarm(on));
-const source = DATA_SOURCE.mode === 'ws' && DATA_SOURCE.wsUrl
-  ? new WsTwinSource(DATA_SOURCE.wsUrl)
-  : DATA_SOURCE.mode === 'rest' && DATA_SOURCE.restUrl
-    ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs)
+const source = DATA_SOURCE.mode === 'ws'
+  ? DATA_SOURCE.wsUrl ? new WsTwinSource(DATA_SOURCE.wsUrl) : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址')
+  : DATA_SOURCE.mode === 'rest'
+    ? DATA_SOURCE.restUrl ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs) : new UnavailableTwinSource('rest', '配置错误：未设置 REST 地址')
     : new MockTwinSource();
+const sourcePresentationKey = (health: SourceHealth) => JSON.stringify([store.sourceLabel, health.kind, health.status, health.error]);
+let sourcePresentation = '';
+store.onHealth(health => {
+  const key = sourcePresentationKey(health);
+  if (key === sourcePresentation) return;
+  sourcePresentation = key;
+  hud.setSource(store.sourceLabel, health);
+  hud.alarm(store.alarmActive);
+});
 store.bindSource(source);
 source.start();
-hud.setSource(store.sourceLabel);
+hud.setSource(store.sourceLabel, store.sourceHealth);
 window.addEventListener('pagehide', () => source.stop());
+window.addEventListener('pageshow', event => { if (event.persisted) source.start(); });
 
 // 构图以真实可见包围盒和视口比例为准，不把模型裁在窗口边缘。
 function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[]) {
@@ -256,9 +276,9 @@ function detailButtons(info: AssetInfo, state: AssetState | undefined): DetailBu
     case 'light': return [{ label: state?.on ? '关灯' : '开灯', kind: 'primary', run: () => store.command({ type: 'light.toggle', id }) }];
     case 'door': return [{ label: state?.open ? '关闭' : '打开', kind: 'primary', run: () => store.command({ type: 'door.toggle', id }) }];
     case 'hydrant': return [{ label: state?.open ? '关闭' : '打开', kind: 'primary', run: () => store.command({ type: 'hydrant.toggle', id }) }];
-    case 'fireExtinguisher': return [{ label: '喷射演示', kind: 'warn', run() { handles.get(id)?.demo?.(); store.command({ type: 'extinguisher.demo', id }); } }];
+    case 'fireExtinguisher': return [{ label: '喷射演示', kind: 'warn', run() { handles.get(id)?.demo?.(); return store.command({ type: 'extinguisher.demo', id }); } }];
     case 'smokeDetector': return [{ label: '自检测试', kind: 'warn', run: () => store.command({ type: 'smoke.test', id }) }];
-    case 'cctv': return [{ label: '360° 巡航', kind: 'primary', run() { handles.get(id)?.demo?.(); store.command({ type: 'cctv.sweep', id }); } }];
+    case 'cctv': return [{ label: '360° 巡航', kind: 'primary', run() { handles.get(id)?.demo?.(); return store.command({ type: 'cctv.sweep', id }); } }];
     case 'elevator': return Array.from({ length: CAMPUS.buildings.find(b => b.id === info.buildingId)?.floors ?? 1 }, (_, f) =>
       ({ label: `${f + 1}F`, run: () => store.command({ type: 'elevator.call', id, floor: f + 1 }) }));
     default: return [];
@@ -297,11 +317,25 @@ function showAssetDetail(id: string) {
   selectedId = id;
   const el = document.createElement('div');
   const render = () => {
-    renderDetail(el, info, store.getState(id), detailButtons(info, store.getState(id)), clearSelection, store.sourceLabel);
+    const state = store.getState(id);
+    renderDetail(el, info, state, detailButtons(info, state), clearSelection, store.sourceLabel, {
+      source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id)
+    });
   };
+  const refresh = () => { if (selectedId === id) render(); };
+  let healthPresentation = sourcePresentationKey(store.sourceHealth);
   render();
   hud.showDetail(el);
-  unsubscribeDetail = store.on(id, () => { if (selectedId === id) render(); });
+  const stopHealth = store.onHealth(health => {
+    const key = sourcePresentationKey(health);
+    if (key === healthPresentation) return;
+    healthPresentation = key;
+    refresh();
+  });
+  // Freshness is published after each accepted state update and on independent TTL changes.
+  const stopFreshness = store.onFreshness(updatedId => { if (updatedId === id) refresh(); });
+  const stopCommand = store.onCommand(updatedId => { if (updatedId === id) refresh(); });
+  unsubscribeDetail = () => { stopHealth(); stopFreshness(); stopCommand(); };
   const box = assetBounds(id);
   if (box) { selection.box.copy(box).expandByScalar(0.07); selection.visible = true; }
 }

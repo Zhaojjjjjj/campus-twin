@@ -24,7 +24,7 @@ export function initPicking(
   engine: Engine,
   getRoots: () => THREE.Object3D[],
   h: PickHandlers
-): void {
+): () => void {
   const canvas = engine.renderer.domElement;
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
@@ -67,34 +67,54 @@ export function initPicking(
     return null;
   };
 
-  canvas.addEventListener('pointermove', (e) => {
+  const onPointerMove = (e: PointerEvent) => {
     pendingMove = { x: e.clientX, y: e.clientY };
-  });
-  canvas.addEventListener('pointerdown', (e) => {
+  };
+  const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     downXY = { x: e.clientX, y: e.clientY };
-  });
-  canvas.addEventListener('pointerup', (e) => {
+  };
+  const onPointerUp = (e: PointerEvent) => {
     if (!downXY) return;
     const dx = e.clientX - downXY.x;
     const dy = e.clientY - downXY.y;
     downXY = null;
     if (dx * dx + dy * dy > 25) return; // 拖拽，不算点击
     h.onSelect(castAt(e.clientX, e.clientY));
-  });
-  canvas.addEventListener('dblclick', (e) => {
+  };
+  const onDoubleClick = (e: MouseEvent) => {
     h.onDoubleClick(castAt(e.clientX, e.clientY));
-  });
-  canvas.addEventListener('pointercancel', () => { downXY = null; });
-  canvas.addEventListener('pointerleave', () => {
+  };
+  const onPointerCancel = () => { downXY = null; };
+  const onPointerLeave = () => {
     pendingMove = null;
     h.onHover(null, 0, 0);
-  });
+  };
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('dblclick', onDoubleClick);
+  canvas.addEventListener('pointercancel', onPointerCancel);
+  canvas.addEventListener('pointerleave', onPointerLeave);
 
-  engine.onTick(() => {
+  const unsubscribeTick = engine.onTick(() => {
     if (!pendingMove) return;
     const pm = pendingMove;
     pendingMove = null;
     h.onHover(castAt(pm.x, pm.y), pm.x, pm.y);
   });
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    pendingMove = null;
+    downXY = null;
+    canvas.removeEventListener('pointermove', onPointerMove);
+    canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('pointerup', onPointerUp);
+    canvas.removeEventListener('dblclick', onDoubleClick);
+    canvas.removeEventListener('pointercancel', onPointerCancel);
+    canvas.removeEventListener('pointerleave', onPointerLeave);
+    unsubscribeTick();
+  };
 }

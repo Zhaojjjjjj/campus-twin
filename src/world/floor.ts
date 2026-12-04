@@ -355,6 +355,8 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   let ledTimer=0;
   function update(dt:number,time:number,env:PropEnv){for(const h of handles.values())h.tick?.(dt,time,env);if(rackLED){ledTimer+=dt;if(ledTimer>.5){ledTimer=0;for(let i=0;i<racks.length;i++)rackLED.setColorAt(i,color.setHex((i+Math.floor(time*2))%5===0?0x456e6d:0x6eb991));if(rackLED.instanceColor)rackLED.instanceColor.needsUpdate=true;}}}
   function setActive(on:boolean, lightPools=on){
+    // 即使已停用，也要收回此后直接触发的演示；共享材质和常驻楼层保留。
+    if(!on)for(const handle of handles.values())handle.cancelDemo?.();
     const nextLighting=on&&lightPools;
     if(active===on&&lighting===nextLighting)return;
     if(active!==on){interior.visible=on;architecture.setCutaway(on);}

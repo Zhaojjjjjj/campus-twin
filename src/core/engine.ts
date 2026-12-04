@@ -15,7 +15,7 @@ export interface Engine {
   setInteriorLighting(on: boolean): void;
   flyTo(pos: THREE.Vector3, look: THREE.Vector3, dur?: number): void;
   cancelFly(): void;
-  onTick(cb: (dt: number, t: number) => void): void;
+  onTick(cb: (dt: number, t: number) => void): () => void;
 }
 
 const DAY = new THREE.Color(0xeeeee5);
@@ -101,7 +101,7 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
 
   const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   let flyTask: Task | null = null;
-  const ticks: ((dt: number, t: number) => void)[] = [];
+  const ticks = new Set<(dt: number, t: number) => void>();
   let indoor = false;
   const engine: Engine = {
     scene, camera, controls, renderer, hour: 10, nightFactor: 0,
@@ -150,7 +150,12 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       }, { ease: easeOut, done: () => { flyTask = null; } });
     },
     cancelFly() { killTask(flyTask); flyTask = null; },
-    onTick(cb) { ticks.push(cb); }
+    onTick(cb) {
+      // 每次注册使用独立包装，同一个回调也能分别退订。
+      const tick = (dt: number, t: number) => cb(dt, t);
+      ticks.add(tick);
+      return () => { ticks.delete(tick); };
+    }
   };
   controls.addEventListener('start', () => engine.cancelFly());
 
@@ -173,7 +178,8 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
     const dt = Math.min(clock.getDelta(), 0.1);
     const time = clock.elapsedTime;
     tickTweens(dt);
-    for (const cb of ticks) cb(dt, time);
+    // 本帧快照：新增订阅下帧生效，已退订项即使在快照中也不再运行。
+    for (const cb of [...ticks]) if (ticks.has(cb)) cb(dt, time);
     controls.update();
     focusShadows();
     renderer.render(scene, camera);

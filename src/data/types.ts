@@ -41,8 +41,8 @@ export interface AssetInfo {
 }
 
 export interface AssetState {
-  /** 在线状态 */
-  status: 'online' | 'offline' | 'warning' | 'alarm';
+  /** 业务状态；unknown 仅用于客户端尚未同步，不能由远端旧协议上报。 */
+  status: 'unknown' | 'online' | 'offline' | 'warning' | 'alarm';
   /** 开关类：灯/门 */
   on?: boolean;
   open?: boolean;
@@ -80,18 +80,45 @@ export type TwinCommand =
 export type TwinEvent =
   | { kind: 'state'; id: string; state: Partial<AssetState> }
   | { kind: 'elevator'; tel: ElevatorTelemetry }
-  | { kind: 'alarm'; on: boolean }
+  | { kind: 'alarm'; on: boolean; context?: 'mock-drill' }
   | { kind: 'log'; text: string };
 
+export interface CommandReceipt {
+  /** 仅说明模拟/传输结果，绝不代表设备执行 ACK。 */
+  status: 'simulated' | 'sent' | 'http-ok' | 'failed';
+  reason?: string;
+}
+
+export type CommandReturn = void | CommandReceipt | Promise<CommandReceipt>;
+
+export interface SourceHealth {
+  kind: 'mock' | 'ws' | 'rest' | 'unknown';
+  status: 'idle' | 'connecting' | 'connected' | 'degraded' | 'stopped';
+  lastReceivedAtMs?: number;
+  error?: string;
+}
+
+export interface AssetFreshness {
+  receivedAtMs?: number;
+  sourceTsSec?: number;
+  /** 仅显式配置上报周期时启用过期判断。 */
+  staleAfterMs?: number;
+  synced: boolean;
+  stale: boolean;
+}
+
 export interface TwinSource {
-  /** 数据源名称，展示在 HUD 上 */
+  /** 配置的来源身份与连接健康分开，不从 label 推断连接成功。 */
   readonly label: string;
+  readonly kind?: SourceHealth['kind'];
+  readonly health?: SourceHealth;
+  onHealth?(cb: (health: SourceHealth) => void): void | (() => void);
   start(): void;
   stop(): void;
-  command(c: TwinCommand): void;
-  /** 本地触发一次消防演练（演示用，真实接入后可去掉） */
-  injectAlarm(on: boolean): void;
-  onEvent(cb: (e: TwinEvent) => void): void;
+  command(c: TwinCommand): CommandReturn;
+  /** 仅 mock 支持演练；未定义远端安全契约时明确返回失败。 */
+  injectAlarm(on: boolean): CommandReturn;
+  onEvent(cb: (e: TwinEvent) => void): void | (() => void);
 }
 
 export const floorLabel = (idx: number): string =>

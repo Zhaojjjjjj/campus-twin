@@ -1,136 +1,278 @@
-/**
- * TwinStore：孪生体中央状态仓。
- * 世界（3D）与 UI 都从这里读写资产状态，数据源（mock / WebSocket / REST）
- * 只负责往这里推事件。
- */
+/** Central asset state; business state, transport health and reception freshness are independent. */
 import type {
-  AssetInfo,
-  AssetState,
-  ElevatorTelemetry,
-  TwinCommand,
-  TwinEvent,
-  TwinSource
+  AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceHealth,
+  TwinCommand, TwinSource, CommandReturn, CommandReceipt
 } from './types';
+import {
+  DiagnosticReporter, validateAssetPatch, validateCommand, validateElevatorAsset,
+  validateStatePatch, validateTwinEvent
+} from './validation';
 
 type StateCb = (s: AssetState) => void;
 type AnyCb = (id: string, s: AssetState) => void;
 type ElevCb = (tel: ElevatorTelemetry) => void;
 type LogCb = (text: string) => void;
+type FreshnessCb = (id: string, freshness: AssetFreshness) => void;
 
 class TwinStore {
   readonly assets = new Map<string, AssetInfo>();
   readonly states = new Map<string, AssetState>();
   readonly elevatorTel = new Map<string, ElevatorTelemetry>();
-
   alarmActive = false;
+  drillActive = false;
+  sourceAlarmActive = false;
 
   private src: TwinSource | null = null;
+  private sourceGeneration = 0;
+  private releaseEvents: (() => void) | undefined;
+  private releaseHealth: (() => void) | undefined;
+  private health: SourceHealth = { kind: 'unknown', status: 'idle' };
   private listeners = new Map<string, Set<StateCb>>();
   private anySubs = new Set<AnyCb>();
   private elevSubs = new Set<ElevCb>();
   private alarmSubs = new Set<(on: boolean) => void>();
   private logSubs = new Set<LogCb>();
+  private healthSubs = new Set<(health: SourceHealth) => void>();
+  private freshnessSubs = new Set<FreshnessCb>();
+  private commandSubs = new Set<(id: string) => void>();
+  private pendingCommands = new Map<string, { cancel(): void }>();
+  private freshness = new Map<string, AssetFreshness>();
+  private staleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private diagnostics = new DiagnosticReporter(text => this.logSubs.forEach(cb => cb(text)));
 
-  /** 绑定数据源（mock / remote），命令经由它下发 */
+  /** A stale callback remains harmless even if an older source cannot unsubscribe. */
   bindSource(src: TwinSource): void {
+    if (this.src === src) return;
+    const generation = ++this.sourceGeneration;
+    this.releaseEvents?.();
+    this.releaseHealth?.();
+    this.releaseEvents = this.releaseHealth = undefined;
+    const replacing = this.src !== null;
+    this.src?.stop();
     this.src = src;
-    src.onEvent((e) => this.applyEvent(e));
+    if (replacing) {
+      this.clearSourceState();
+      this.drillActive = this.sourceAlarmActive = false;
+      if (this.alarmActive) {
+        this.alarmActive = false;
+        this.alarmSubs.forEach(cb => cb(false));
+      }
+    }
+    this.updateHealth(src.health ?? { kind: src.kind ?? 'unknown', status: 'idle' });
+    const offEvent = src.onEvent(e => {
+      if (generation !== this.sourceGeneration) return;
+      const accepted = this.applyEvent(e);
+      if (accepted && generation === this.sourceGeneration && !src.health && !src.onHealth && (e.kind === 'state' || e.kind === 'elevator')) {
+        this.updateHealth({ kind: src.kind ?? 'unknown', status: 'connected', lastReceivedAtMs: Date.now() });
+      }
+    });
+    if (typeof offEvent === 'function') this.releaseEvents = offEvent;
+    const offHealth = src.onHealth?.(health => {
+      if (generation === this.sourceGeneration) this.updateHealth(health);
+    });
+    if (typeof offHealth === 'function') this.releaseHealth = offHealth;
   }
 
-  get sourceLabel(): string {
-    return this.src?.label ?? '未连接';
+  get sourceLabel(): string { return this.src?.label ?? '未连接'; }
+  get sourceHealth(): SourceHealth { return { ...this.health }; }
+
+  isCommandPending(id: string): boolean { return this.pendingCommands.has(id); }
+
+  command(c: TwinCommand): CommandReturn {
+    const command = validateCommand(c, this.assets);
+    if (!command.ok) return { status: 'failed', reason: command.reason };
+    if (!this.src) return { status: 'failed', reason: '数据源未连接' };
+    const id = 'id' in command.value ? command.value.id : undefined;
+    if (id && this.isCommandPending(id)) return { status: 'failed', reason: '等待上一条命令响应，请勿重复发送' };
+    const generation = this.sourceGeneration;
+    let result: CommandReturn;
+    try { result = this.src.command(command.value); }
+    catch { return { status: 'failed', reason: '命令调用失败，结果未确认' }; }
+    // Synchronous sources retain their immediate return and side effects.
+    if (!result || typeof (result as Promise<CommandReceipt>).then !== 'function') return result;
+    const pendingResult = result as Promise<CommandReceipt>;
+    return new Promise<CommandReceipt>(resolve => {
+      let settled = false;
+      const finish = (receipt: CommandReceipt) => {
+        if (settled) return;
+        settled = true;
+        if (id && this.pendingCommands.get(id) === pending) {
+          this.pendingCommands.delete(id);
+          this.commandSubs.forEach(cb => cb(id));
+        }
+        resolve(generation === this.sourceGeneration ? receipt : { status: 'failed', reason: '数据源已切换，结果未确认' });
+      };
+      const pending = { cancel: () => finish({ status: 'failed', reason: '数据源已切换，结果未确认' }) };
+      if (id && generation === this.sourceGeneration) {
+        this.pendingCommands.set(id, pending);
+        this.commandSubs.forEach(cb => cb(id));
+      }
+      void Promise.resolve(pendingResult).then(finish, () => finish({ status: 'failed', reason: '命令调用失败，结果未确认' }));
+      if (generation !== this.sourceGeneration) pending.cancel();
+    });
   }
 
-  command(c: TwinCommand): void {
-    this.src?.command(c);
-  }
-
-  injectAlarm(on: boolean): void {
-    this.src?.injectAlarm(on);
+  injectAlarm(on: boolean): CommandReturn {
+    if (typeof on !== 'boolean') return { status: 'failed', reason: '演练开关无效' };
+    if (!this.src) return { status: 'failed', reason: '数据源未连接' };
+    try { return this.src.injectAlarm(on); }
+    catch { return { status: 'failed', reason: '演练调用失败，结果未确认' }; }
   }
 
   register(info: AssetInfo, initial?: AssetState): void {
     this.assets.set(info.id, info);
-    if (initial)
-      this.states.set(info.id, Object.assign({ status: 'online' as const }, initial));
+    // Registration is not evidence that a device is online or has sent telemetry.
+    if (initial) this.setState(info.id, initial);
   }
 
-  getState(id: string): AssetState | undefined {
-    return this.states.get(id);
-  }
+  getState(id: string): AssetState | undefined { return this.states.get(id); }
 
-  setState(id: string, patch: Partial<AssetState>): void {
-    const cur = this.states.get(id) ?? { status: 'online' as const };
-    const next: AssetState = { ...cur, ...patch, ts: Math.floor(Date.now() / 1000) };
+  setState(id: string, input: Partial<AssetState>): boolean {
+    const info = this.assets.get(id);
+    const parsed = validateStatePatch(input, true);
+    if (!info || !parsed.ok) {
+      this.diagnostics.report(!info ? '资产未注册' : !parsed.ok ? parsed.reason : '状态无效');
+      return false;
+    }
+    const checked = validateAssetPatch(info, parsed.value);
+    if (!checked.ok) { this.diagnostics.report(checked.reason); return false; }
+    const next: AssetState = { ...(this.states.get(id) ?? { status: 'unknown' }), ...checked.value };
     this.states.set(id, next);
-    this.listeners.get(id)?.forEach((cb) => cb(next));
-    this.anySubs.forEach((cb) => cb(id, next));
+    const previous = this.freshness.get(id);
+    const meta: AssetFreshness = {
+      synced: true, stale: false, receivedAtMs: Date.now(),
+      ...(next.ts !== undefined ? { sourceTsSec: next.ts } : {}),
+      ...(previous?.staleAfterMs !== undefined ? { staleAfterMs: previous.staleAfterMs } : {})
+    };
+    this.freshness.set(id, meta);
+    this.scheduleStale(id);
+    this.listeners.get(id)?.forEach(cb => cb(next));
+    this.anySubs.forEach(cb => cb(id, next));
+    this.freshnessSubs.forEach(cb => cb(id, { ...meta }));
+    return true;
   }
 
-  applyEvent(e: TwinEvent): void {
+  /** Safe for untyped callers as well as typed source callbacks. */
+  applyEvent(input: unknown): boolean {
+    const parsed = validateTwinEvent(input, true);
+    if (!parsed.ok) { this.diagnostics.report(parsed.reason); return false; }
+    const e = parsed.value;
     switch (e.kind) {
-      case 'state':
-        this.setState(e.id, e.state);
-        break;
+      case 'state': return this.setState(e.id, e.state);
       case 'elevator': {
+        const info = this.assets.get(e.tel.id);
+        const checked = info ? validateElevatorAsset(info, e.tel) : null;
+        if (!checked?.ok) { this.diagnostics.report(checked?.reason ?? '电梯资产未注册'); return false; }
+        const generation = this.sourceGeneration;
         this.elevatorTel.set(e.tel.id, e.tel);
-        this.elevSubs.forEach((cb) => cb(e.tel));
-        this.setState(e.tel.id, {
-          status: 'online',
-          metrics: {
+        this.elevSubs.forEach(cb => cb(e.tel));
+        if (generation !== this.sourceGeneration) return false;
+        return this.setState(e.tel.id, {
+          status: 'online', metrics: {
             楼层: e.tel.floor,
             状态: e.tel.status === 'moving' ? '运行中' : e.tel.status === 'doors' ? '开关门' : '待客',
             载荷: `${e.tel.loadPct}%`
           }
         });
-        break;
       }
-      case 'alarm':
-        if (this.alarmActive !== e.on) {
-          this.alarmActive = e.on;
-          this.alarmSubs.forEach((cb) => cb(e.on));
+      case 'alarm': {
+        if (e.context === 'mock-drill') this.drillActive = e.on;
+        else this.sourceAlarmActive = e.on;
+        const on = this.drillActive || this.sourceAlarmActive;
+        if (this.alarmActive !== on) {
+          this.alarmActive = on;
+          this.alarmSubs.forEach(cb => cb(on));
         }
         break;
-      case 'log':
-        this.logSubs.forEach((cb) => cb(e.text));
-        break;
+      }
+      case 'log': this.logSubs.forEach(cb => cb(e.text)); break;
     }
+    return true;
+  }
+
+  private clearSourceState(): void {
+    for (const timer of this.staleTimers.values()) clearTimeout(timer);
+    this.staleTimers.clear();
+    const previous = [...this.states.keys()];
+    this.states.clear();
+    this.elevatorTel.clear();
+    for (const [id, meta] of this.freshness) {
+      this.freshness.set(id, { synced: false, stale: false,
+        ...(meta.staleAfterMs !== undefined ? { staleAfterMs: meta.staleAfterMs } : {}) });
+    }
+    for (const pending of [...this.pendingCommands.values()]) pending.cancel();
+    for (const id of previous) {
+      const unknown: AssetState = { status: 'unknown' };
+      this.listeners.get(id)?.forEach(cb => cb(unknown));
+      this.anySubs.forEach(cb => cb(id, unknown));
+    }
+    this.freshness.forEach((meta, id) => this.freshnessSubs.forEach(cb => cb(id, { ...meta })));
+  }
+
+  getFreshness(id: string): AssetFreshness {
+    const meta = this.freshness.get(id);
+    if (!meta) return { synced: false, stale: false };
+    return { ...meta, stale: meta.synced && meta.receivedAtMs !== undefined && meta.staleAfterMs !== undefined && Date.now() - meta.receivedAtMs >= meta.staleAfterMs };
+  }
+
+  /** No default TTL, especially for mock assets that legitimately remain silent. */
+  setStaleAfter(id: string, milliseconds?: number): void {
+    if (!this.assets.has(id) || (milliseconds !== undefined && (!Number.isFinite(milliseconds) || milliseconds <= 0 || milliseconds > 2_147_483_647))) return;
+    const meta = this.getFreshness(id);
+    if (milliseconds === undefined) delete meta.staleAfterMs;
+    else meta.staleAfterMs = milliseconds;
+    meta.stale = meta.synced && meta.receivedAtMs !== undefined && milliseconds !== undefined && Date.now() - meta.receivedAtMs >= milliseconds;
+    this.freshness.set(id, meta);
+    this.scheduleStale(id);
+    this.freshnessSubs.forEach(cb => cb(id, { ...meta }));
+  }
+
+  private scheduleStale(id: string): void {
+    const old = this.staleTimers.get(id);
+    if (old !== undefined) clearTimeout(old);
+    this.staleTimers.delete(id);
+    const meta = this.freshness.get(id);
+    if (!meta?.synced || meta.receivedAtMs === undefined || meta.staleAfterMs === undefined) return;
+    const delay = meta.receivedAtMs + meta.staleAfterMs - Date.now();
+    // Callers publish this same metadata after scheduling, including an already elapsed deadline.
+    meta.stale = delay <= 0;
+    if (meta.stale) return;
+    this.staleTimers.set(id, setTimeout(() => {
+      this.staleTimers.delete(id);
+      if (this.freshness.get(id) !== meta) return;
+      // Timers may run early relative to wall time (clock rollback, clamping, suspension).
+      this.scheduleStale(id);
+      if (meta.stale) this.freshnessSubs.forEach(cb => cb(id, this.getFreshness(id)));
+    }, Math.min(delay, 2_147_483_647)));
+  }
+
+  private updateHealth(health: SourceHealth): void {
+    this.health = { ...health };
+    this.healthSubs.forEach(cb => cb({ ...this.health }));
   }
 
   on(id: string, cb: StateCb): () => void {
     let set = this.listeners.get(id);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(id, set);
-    }
+    if (!set) { set = new Set(); this.listeners.set(id, set); }
     set.add(cb);
-    return () => set!.delete(cb);
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      set.delete(cb);
+      if (!set.size && this.listeners.get(id) === set) this.listeners.delete(id);
+    };
   }
+  onAny(cb: AnyCb): () => void { this.anySubs.add(cb); return () => { this.anySubs.delete(cb); }; }
+  onElevator(cb: ElevCb): () => void { this.elevSubs.add(cb); return () => { this.elevSubs.delete(cb); }; }
+  onAlarm(cb: (on: boolean) => void): () => void { this.alarmSubs.add(cb); return () => { this.alarmSubs.delete(cb); }; }
+  onLog(cb: LogCb): () => void { this.logSubs.add(cb); return () => { this.logSubs.delete(cb); }; }
+  onHealth(cb: (health: SourceHealth) => void): () => void { this.healthSubs.add(cb); return () => { this.healthSubs.delete(cb); }; }
+  onFreshness(cb: FreshnessCb): () => void { this.freshnessSubs.add(cb); return () => { this.freshnessSubs.delete(cb); }; }
+  onCommand(cb: (id: string) => void): () => void { this.commandSubs.add(cb); return () => { this.commandSubs.delete(cb); }; }
 
-  onAny(cb: AnyCb): () => void {
-    this.anySubs.add(cb);
-    return () => this.anySubs.delete(cb);
-  }
-
-  onElevator(cb: ElevCb): () => void {
-    this.elevSubs.add(cb);
-    return () => this.elevSubs.delete(cb);
-  }
-
-  onAlarm(cb: (on: boolean) => void): () => void {
-    this.alarmSubs.add(cb);
-    return () => this.alarmSubs.delete(cb);
-  }
-
-  onLog(cb: LogCb): () => void {
-    this.logSubs.add(cb);
-    return () => this.logSubs.delete(cb);
-  }
-
-  /** 统计：某类资产数量与告警数 */
   countByType(type: string): { total: number; warning: number } {
-    let total = 0;
-    let warning = 0;
+    let total = 0, warning = 0;
     for (const [id, info] of this.assets) {
       if (info.type !== type) continue;
       total++;

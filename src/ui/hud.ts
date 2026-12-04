@@ -1,6 +1,6 @@
 /** Architectural workbench: spatial navigation, projected labels, scene tools and device details. */
 import { CAMPUS } from '../config/campus';
-import { floorLabel } from '../data/types';
+import { floorLabel, type SourceHealth } from '../data/types';
 import { escapeHtml, tooltipContent } from './html';
 import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
 import { FLOOR_PROGRAMS, createInteriorPlan } from '../world/interior-plan';
@@ -37,7 +37,7 @@ export interface Hud {
   alarm(on: boolean): void;
   pushLog(text: string): void;
   setClock(text: string): void;
-  setSource(label: string): void;
+  setSource(label: string, health?: SourceHealth): void;
   setFps(n: number): void;
   setStats(items: { label: string; value: string }[]): void;
   positionBuildingLabel(id: string, x: number, y: number, visible: boolean): void;
@@ -142,6 +142,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const tip = $('tooltip');
   const ticker = $('ticker');
   const banner = $('alarm-banner');
+  let sourceIsMock = true;
   const sidebar = $('space-nav');
   const navOpenButton = $<HTMLButtonElement>('btn-nav-open');
   const navCloseButton = $<HTMLButtonElement>('btn-nav-close');
@@ -482,9 +483,10 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     alarm(on) {
       banner.hidden = !on;
       root.classList.toggle('alarm-active', on);
-      alarmButton.classList.toggle('on', on);
-      alarmButton.setAttribute('aria-pressed', String(on));
-      $('alarm-button-label').textContent = on ? '结束演练' : '消防演练';
+      alarmButton.classList.toggle('on', on && sourceIsMock);
+      alarmButton.setAttribute('aria-pressed', String(on && sourceIsMock));
+      $('alarm-button-label').textContent = on && sourceIsMock ? '结束演练' : '消防演练';
+      banner.querySelector('strong')!.textContent = sourceIsMock ? '消防演练进行中' : '远端报警上报';
       syncSceneBounds();
     },
     pushLog(text) {
@@ -507,12 +509,17 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     setClock(text) {
       syncClock(text);
     },
-    setSource(label) {
-      $('src-label').textContent = label;
-      $('src-label').parentElement!.title = `当前数据源：${label}`;
-      $('alarm-description').textContent = label === '模拟数据'
+    setSource(label, health) {
+      sourceIsMock = health ? health.kind === 'mock' : label === '模拟数据';
+      const status = health ? ({ idle: '未连接', connecting: '连接中', connected: '已连接', degraded: '连接中断', stopped: '已停止' })[health.status] : '';
+      const sourceLabel = $('src-label');
+      sourceLabel.textContent = sourceIsMock && health?.status === 'connected' ? label : [label, status].filter(Boolean).join(' · ');
+      sourceLabel.parentElement!.title = [`当前数据源：${label}`, status, health?.error].filter(Boolean).join(' · ');
+      alarmButton.disabled = !sourceIsMock || Boolean(health && health.status !== 'connected');
+      alarmButton.title = sourceIsMock ? '仅触发本地模拟演练' : '远端演练未启用：需要明确的设备联动与权限契约';
+      $('alarm-description').textContent = sourceIsMock
         ? '本地模拟：疏散指示与报警按钮进入报警态，电梯返回 1F。可手动结束演练。'
-        : '当前数据源处于消防演练状态；设备联动以回传状态为准。可手动结束演练。';
+        : '远端上报，用途未标明；不代表本地演练，设备状态以回传为准。';
     },
     setFps(n) {
       $('fps').textContent = `${Number.isFinite(n) ? Math.max(0, Math.round(n)) : '—'} FPS`;

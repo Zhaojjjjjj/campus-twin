@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import type { AssetInfo, AssetState } from '../src/data/types';
+import type { AssetInfo, AssetState, CommandReceipt } from '../src/data/types';
 import type { DetailButton, renderDetail } from '../src/ui/detail';
 
 declare global {
@@ -12,6 +12,8 @@ declare global {
       render: typeof renderDetail;
       calls: string[];
     };
+    __finishDetailCommand: (receipt: { status: 'sent' | 'http-ok' | 'failed'; reason?: string }) => void;
+    __failDetailCommand: (reason: Error) => void;
   }
 }
 
@@ -258,6 +260,171 @@ test('错误反馈在遥测后保留，下一次成功和来源变化统一更�
   expect(result.failed).toEqual({ text: '操作未完成：<连接中断>', role: 'alert', live: 'assertive', error: true, focused: true, disabled: true, ariaDisabled: 'true', note: '数据源未连接' });
   expect(result.sameFeedback).toBe(true);
   expect(result.success).toEqual({ text: '已调用：关灯', role: 'status', live: 'polite', error: false, disabled: false, ariaDisabled: null });
+});
+
+test('异步操作等待期间禁用同设备全部操作，HTTP响应不冒充设备执行成功', async ({ page }) => {
+  await fixture(page);
+  const pending = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.buttons = [
+      { label: '关灯', run: () => new Promise<CommandReceipt>((resolve, reject) => {
+        f.calls.push('send'); window.__finishDetailCommand = resolve; window.__failDetailCommand = reject;
+      }) },
+      { label: '巡航', run: () => { f.calls.push('duplicate'); } }
+    ];
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'REST 测试');
+    const buttons = [...f.el.querySelectorAll<HTMLButtonElement>('[data-act]')];
+    buttons[0].click(); buttons[0].click(); buttons[1].click();
+    return { disabled: buttons.map(button => button.disabled), busy: buttons[0].getAttribute('aria-busy'), calls: f.calls, feedback: f.el.querySelector('.d-action-feedback')!.textContent };
+  });
+  expect(pending).toEqual({ disabled: [true, true], busy: 'true', calls: ['send'], feedback: '正在发送：关灯' });
+  await page.evaluate(() => window.__finishDetailCommand({ status: 'http-ok' }));
+  await expect(page.locator('.d-action-feedback')).toHaveText('服务端已响应：关灯；设备执行结果以回传状态为准。');
+  await expect(page.locator('[data-act="0"]')).toBeEnabled();
+});
+
+test('异步失败使用错误反馈，等待期间离线不能在结束后误启用', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.buttons = [{ label: '关灯', run: () => new Promise<CommandReceipt>(resolve => { window.__finishDetailCommand = resolve; }) }];
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'REST 测试');
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+    f.state = { status: 'offline' };
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'REST 测试');
+    window.__finishDetailCommand({ status: 'failed', reason: '请求超时，结果未确认' });
+  });
+  await expect(page.locator('.d-action-feedback')).toHaveText('操作未完成：请求超时，结果未确认');
+  await expect(page.locator('.d-action-feedback')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('[data-act]')).toBeDisabled();
+  await expect(page.locator('[data-act]')).not.toHaveAttribute('aria-busy');
+  await expect(page.locator('.d-action-note')).toHaveText('设备离线，操作已停用');
+});
+
+test('关闭或换设备使异步回执失效，不污染后来设备或遗留节点', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.buttons = [{ label: '关灯', run: () => new Promise<CommandReceipt>(resolve => { window.__finishDetailCommand = resolve; }) }];
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'REST 测试');
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+    f.info = { ...f.info, id: 'next-light' };
+    f.render(f.el, f.info, f.state, [{ label: '开灯', run() {} }], () => {}, 'REST 测试');
+    window.__finishDetailCommand({ status: 'failed', reason: '旧设备失败' });
+  });
+  await expect(page.locator('.d-action-feedback')).toBeHidden();
+  await expect(page.locator('[data-act]')).toBeEnabled();
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, f.state, f.buttons, () => { f.calls.push('close'); }, 'REST 测试');
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+    f.el.querySelector<HTMLButtonElement>('.d-close')!.click();
+    window.__finishDetailCommand({ status: 'failed', reason: '关闭后失败' });
+  });
+  await expect(page.locator('.d-action-feedback')).not.toContainText('关闭后失败');
+});
+
+test('旧回执不能解除同容器重新发出的命令等待态', async ({ page }) => {
+  await fixture(page);
+  const result = await page.evaluate(async () => {
+    const f = window.__incrementalDetail;
+    const completions: ((receipt: CommandReceipt) => void)[] = [];
+    f.buttons = [{ label: '关灯', run: () => new Promise<CommandReceipt>(resolve => completions.push(resolve)) }];
+    const draw = () => f.render(f.el, f.info, f.state, f.buttons, () => {}, 'REST 测试');
+    draw();
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+    f.el.querySelector<HTMLButtonElement>('.d-close')!.click();
+    draw();
+    const button = f.el.querySelector<HTMLButtonElement>('[data-act]')!;
+    button.click();
+    completions[0]({ status: 'http-ok' });
+    await Promise.resolve();
+    draw();
+    const waiting = { disabled: button.disabled, busy: button.getAttribute('aria-busy'), sends: completions.length };
+    completions[1]({ status: 'http-ok' });
+    await Promise.resolve();
+    return { waiting, settled: button.disabled };
+  });
+  expect(result.waiting).toEqual({ disabled: true, busy: 'true', sends: 2 });
+  expect(result.settled).toBe(false);
+});
+
+test('异步拒绝被消费且WS发送回执不会显示已执行', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await fixture(page);
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, f.state, [{ label: '关灯', run: () => Promise.reject(new Error('<连接中断>')) }], () => {}, 'REST 测试');
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+  });
+  await expect(page.locator('.d-action-feedback')).toHaveText('操作未完成：<连接中断>');
+  expect(errors).toEqual([]);
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, f.state, [{ label: '关灯', run: () => ({ status: 'sent' as const }) }], () => {}, 'WebSocket 测试');
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+  });
+  await expect(page.locator('.d-action-feedback')).toHaveText('已发送：关灯；设备执行结果以回传状态为准。');
+});
+
+test('客户端未知状态停用控制，连接健康变化不替换详情节点', async ({ page }) => {
+  await fixture(page);
+  const result = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const button = f.el.querySelector<HTMLButtonElement>('[data-act]')!;
+    f.render(f.el, f.info, { status: 'unknown', on: true }, f.buttons, () => {}, 'WebSocket 测试');
+    const unknown = { disabled: button.disabled, note: f.el.querySelector('.d-action-note')!.textContent };
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'WebSocket 测试', { source: { kind: 'ws', status: 'degraded', error: '连接中断' }, receivedAtMs: 1700000000000 });
+    const disconnected = { sameButton: button === f.el.querySelector('[data-act]'), disabled: button.disabled, note: f.el.querySelector('.d-action-note')!.textContent, health: f.el.querySelector('.d-health')?.textContent };
+    return { unknown, disconnected };
+  });
+  expect(result.unknown).toEqual({ disabled: true, note: '等待设备状态同步' });
+  expect(result.disconnected).toEqual({ sameButton: true, disabled: true, note: '数据源连接中断，操作已停用', health: '连接中断 · 连接中断' });
+});
+
+for (const viewport of [{ width: 390, height: 568 }, { width: 812, height: 375 }]) {
+test(`矮屏健康提示与电梯回执并存时保留参数阅读空间 ${viewport.width}×${viewport.height}`, async ({ page }) => {
+  await page.setViewportSize(viewport);
+  await fixture(page);
+  const bounds = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const root = document.createElement('div');
+    root.id = 'ui'; root.className = 'workbench detail-open'; root.dataset.mode = 'floor';
+    const panel = document.createElement('div');
+    panel.id = 'detail'; panel.className = 'detail';
+    f.el.removeAttribute('style');
+    panel.append(f.el); root.append(panel); document.body.append(root);
+    f.render(f.el, { ...f.info, type: 'elevator', name: 'A座 · 客梯1' }, {
+      status: 'online', metrics: { 楼层: 1, 状态: '待客', 载荷: '0%' }
+    }, Array.from({ length: 8 }, (_, index) => ({ label: `${index + 1}F`, run() {} })), () => {}, '模拟数据', {
+      source: { kind: 'mock', status: 'connected' }
+    });
+    f.el.querySelector<HTMLButtonElement>('[data-act="2"]')!.click();
+    return {
+      body: f.el.querySelector('.d-scroll')!.getBoundingClientRect().height,
+      health: f.el.querySelector('.d-health')!.getBoundingClientRect().height,
+      bottom: panel.getBoundingClientRect().bottom,
+      actions: f.el.querySelector('.d-action-section')!.getBoundingClientRect().bottom
+    };
+  });
+  expect(bounds.body).toBeGreaterThanOrEqual(80);
+  expect(bounds.health).toBeGreaterThan(0);
+  expect(bounds.actions).toBeLessThanOrEqual(bounds.bottom);
+});
+}
+
+test('没有设备状态时不拿旧接收时间冒充本次同步', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, undefined, f.buttons, () => {}, 'REST 测试', {
+      source: { kind: 'rest', status: 'connected' }, receivedAtMs: 1700000000000
+    });
+  });
+  await expect(page.locator('.d-updated')).toHaveText('暂无更新时间');
+  await expect(page.locator('.d-updated time')).toHaveCount(0);
+  await expect(page.locator('[data-act]')).toBeDisabled();
 });
 
 test('时间无效或消失时不留下旧datetime或旧状态值', async ({ page }) => {

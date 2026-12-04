@@ -61,6 +61,8 @@ export interface PropHandle {
   tick?(dt: number, t: number, env: PropEnv): void;
   /** 一次性演示动画（灭火器喷射、摄像头巡航等） */
   demo?(): void;
+  /** 取消当前自有临时效果；可重复调用，不释放常驻或共享资源。 */
+  cancelDemo?(): void;
 }
 
 // ---------- 几何工具 ----------
@@ -145,6 +147,7 @@ export function makeFireExtinguisher(pos: THREE.Vector3, rotY = 0): PropHandle {
   g.rotation.y = rotY;
 
   const mat = body.material as THREE.MeshStandardMaterial;
+  let cancelCurrentDemo: (() => void) | undefined;
   return {
     object: g,
     applyState(s) {
@@ -152,7 +155,9 @@ export function makeFireExtinguisher(pos: THREE.Vector3, rotY = 0): PropHandle {
       if (s.status === 'alarm') mat.emissive.setHex(0xff3020);
       else if (s.status === 'warning') mat.emissive.setHex(0xcc7700);
     },
+    cancelDemo() { cancelCurrentDemo?.(); },
     demo() {
+      cancelCurrentDemo?.();
       // 喷射演示：整体跳动 + 喷嘴白雾
       const spray = new THREE.Points(
         new THREE.BufferGeometry().setAttribute(
@@ -190,7 +195,23 @@ export function makeFireExtinguisher(pos: THREE.Vector3, rotY = 0): PropHandle {
         );
       }
       const t0 = performance.now();
+      let frame: number | null = null;
+      let disposed = false;
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        if (frame !== null) cancelAnimationFrame(frame);
+        frame = null;
+        if (cancelCurrentDemo === cleanup) cancelCurrentDemo = undefined;
+        g.remove(spray);
+        // 仅喷射独占的资源；不能递归释放设备或共享 MAT/纹理。
+        spray.geometry.dispose();
+        spray.material.dispose();
+      };
+      cancelCurrentDemo = cleanup;
       const anim = () => {
+        if (disposed) return; // 已取消但迟到的旧回调不可写已释放资源。
+        frame = null;
         const dt = 0.016;
         for (let i = 0; i < pa.count; i++) {
           const v = vels[i];
@@ -203,8 +224,8 @@ export function makeFireExtinguisher(pos: THREE.Vector3, rotY = 0): PropHandle {
           v.y -= 4.5 * dt;
         }
         pa.needsUpdate = true;
-        if (performance.now() - t0 < 1600) requestAnimationFrame(anim);
-        else g.remove(spray);
+        if (performance.now() - t0 < 1600) frame = requestAnimationFrame(anim);
+        else cleanup();
       };
       anim();
     }
