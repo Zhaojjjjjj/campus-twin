@@ -4,8 +4,10 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { GeoMerger, MAT, m4 } from './props';
 import type { InteriorPalette, PlannedRoom, PlanRect } from './interior-plan';
 import { curvedBackGeometry } from './furniture-geometry';
+import { furnishingMaterial, monitorMaterial } from './interior-materials';
 
-export type FurniturePlacement = { kind: string; roomId: string; x: number; z: number; w: number; d: number; rotY?: number; blocking?: boolean };
+/** w/d are floor-axis bounds for collision; localW/localD retain the authored footprint. */
+export type FurniturePlacement = { kind: string; roomId: string; x: number; z: number; w: number; d: number; localW: number; localD: number; rotY?: number; blocking?: boolean };
 export type Workstation = { x: number; z: number; rotY: number };
 export type RackPlacement = { x: number; z: number; rotY: number };
 
@@ -32,7 +34,6 @@ const common: Record<string, THREE.Material> = {
   stone: standard(0xc9c9bd), ceramic: standard(0xe5dfce, 0.48),
   copper: standard(0x9c8161, 0.52, 0.45), soil: standard(0x655b48),
   ink: standard(0x58675e), warning: standard(0xbba979),
-  screen: new THREE.MeshStandardMaterial({ color: 0x263630, roughness: 0.62, emissive: 0x17231e, emissiveIntensity: 0.18 }),
   screenSoft: standard(0x8d9c91), bookClay: standard(0xa58a77), bookSage: standard(0x879681)
 };
 const paletteCache = new Map<string, Record<string, THREE.Material>>();
@@ -40,8 +41,8 @@ function materials(p: InteriorPalette): Record<string, THREE.Material> {
   const key = [p.accent, p.fabric, p.timber, p.floor, p.wall].join(':');
   let result = paletteCache.get(key);
   if (!result) {
-    result = { ...common, accent: standard(p.accent), fabric: standard(p.fabric, 0.98),
-      timber: standard(p.timber), rug: standard(p.floor, 1), wall: standard(p.wall) };
+    result = { ...common, screen: monitorMaterial(), accent: standard(p.accent), fabric: furnishingMaterial('fabric', p.fabric),
+      timber: furnishingMaterial('oak', p.timber), rug: furnishingMaterial('fabric', p.floor), wall: furnishingMaterial('plaster', p.wall) };
     paletteCache.set(key, result);
   }
   return result;
@@ -159,7 +160,7 @@ export function furnishRoom(room: PlannedRoom, palette: InteriorPalette): {
     if (!contains(bounds, footprint) || !bays.some(b => contains(b, footprint)) ||
       overlaps(footprint, room.door.clearance, 0.06) ||
       (blocking && occupied.some(other => overlaps(footprint, other, GAP)))) return false;
-    placements.push({ kind, roomId: room.id, x, z, w: worldW, d: worldD, rotY, blocking });
+    placements.push({ kind, roomId: room.id, x, z, w: worldW, d: worldD, localW: w, localD: d, rotY, blocking });
     if (blocking) occupied.push(footprint);
     batch.mark(kind);
     return true;

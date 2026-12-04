@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#e7e4d9" />
-  <meta name="description" content="潮间 Tidewalk，一本关于海岸、潮汐和你的探索图册。" />
+  <meta name="theme-color" content="#f6f7f5" />
+  <meta name="description" content="潮间 Tidewalk，查看海岸地点、潮汐示意，记录走过的路。" />
   <title>Tidewalk · 潮间</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="stylesheet" href="./styles.css" />
@@ -34,59 +34,47 @@
     </defs>
   </svg>
 
+  <a class="skip-link" href="#field-journal">跳至探索日志</a>
   <div class="app-shell" data-current-view="explore">
-    <section class="canopy" aria-label="可拖动的南岬海岸地图">
+    <section class="canopy" tabindex="0" aria-label="可拖动的南岬海岸地图" aria-describedby="map-help">
+      <p class="sr-only" id="map-help">方向键平移地图，加减键缩放，Home 键恢复取景。按 Tab 选择地点，按回车打开详情。</p>
       <div class="map-scene">
         <canvas class="terrain-texture" width="1600" height="1600" aria-hidden="true"></canvas>
         <svg class="terrain-map" data-testid="map-canvas" data-zoom="1" viewBox="0 0 1600 1600" role="group" aria-label="南岬海岸地点标记">
-          <g class="coastal-route" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M982 1450C916 1360 1020 1300 1050 1210S1050 1080 1135 1020 1170 900 1130 860 1040 822 1030 780 1140 746 1170 680 1190 555 1240 480 1250 400 1290 340" stroke="#284b3b" stroke-opacity=".28" stroke-width="5" vector-effect="non-scaling-stroke"/><path d="M982 1450C916 1360 1020 1300 1050 1210S1050 1080 1135 1020 1170 900 1130 860 1040 822 1030 780 1140 746 1170 680 1190 555 1240 480 1250 400 1290 340" stroke="#f4efda" stroke-opacity=".92" stroke-width="1.7" vector-effect="non-scaling-stroke"/><path d="M1170 680Q1230 710 1280 670" stroke="#f4efda" stroke-opacity=".7" stroke-width="1.3" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/></g>
-          <g class="map-marker" data-map-place="white-sand" transform="translate(720 500)" role="button" tabindex="0" aria-label="打开地点：白沙湾潮池"><title>打开白沙湾潮池详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="126" height="44" rx="4"/><circle class="marker-halo" r="13"/><circle class="marker-ring" r="7"/><circle class="marker-core" r="2.4"/><text class="map-marker-label" x="15" y="4">白沙湾潮池</text></g></g>
-          <g class="map-marker" data-map-place="crescent-beach" transform="translate(545 860)" role="button" tabindex="0" aria-label="打开地点：月牙沙滩"><title>打开月牙沙滩详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="113" height="44" rx="4"/><circle class="marker-halo" r="13"/><circle class="marker-ring" r="7"/><circle class="marker-core" r="2.4"/><text class="map-marker-label" x="15" y="4">月牙沙滩</text></g></g>
-          <g class="map-marker" data-map-place="saltmarsh" transform="translate(1240 340)" role="button" tabindex="0" aria-label="打开地点：盐沼边缘"><title>打开盐沼边缘详情</title><g class="marker-symbol"><rect class="marker-hit" x="-91" y="-22" width="113" height="44" rx="4"/><circle class="marker-halo" r="13"/><circle class="marker-ring" r="7"/><circle class="marker-core" r="2.4"/><text class="map-marker-label" x="-15" y="4" text-anchor="end">盐沼边缘</text></g></g>
-          <g class="map-marker selected" data-map-place="lighthouse-loop" transform="translate(1030 780)" role="button" tabindex="0" aria-label="打开地点：灯塔回环步道"><title>打开灯塔回环步道详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="137" height="44" rx="4"/><circle class="marker-halo" r="13"/><circle class="marker-ring" r="7"/><circle class="marker-core" r="2.4"/><text class="map-marker-label" x="15" y="4">灯塔回环步道</text></g></g>
-          <g class="map-marker" data-map-place="shimen-bay" transform="translate(1010 1110)" role="button" tabindex="0" aria-label="打开地点：石门湾"><title>打开石门湾详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="101" height="44" rx="4"/><circle class="marker-halo" r="13"/><circle class="marker-ring" r="7"/><circle class="marker-core" r="2.4"/><text class="map-marker-label" x="15" y="4">石门湾</text></g></g>
-          <g class="map-marker" data-map-place="cliffwalk" transform="translate(1280 670)" role="button" tabindex="0" aria-label="打开地点：海崖观景步道"><title>打开海崖观景步道详情</title><g class="marker-symbol"><rect class="marker-hit" x="-115" y="-22" width="137" height="44" rx="4"/><circle class="marker-halo" r="13"/><circle class="marker-ring" r="7"/><circle class="marker-core" r="2.4"/><text class="map-marker-label" x="-15" y="4" text-anchor="end">海崖观景步道</text></g></g>
+          <g class="coastal-route" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M982 1450C916 1360 1020 1300 1050 1210S1050 1080 1135 1020 1170 900 1130 860 1040 822 1030 780 1140 746 1170 680 1190 555 1240 480 1250 400 1290 340" stroke="#f7f7ef" stroke-width="4" vector-effect="non-scaling-stroke"/><path d="M982 1450C916 1360 1020 1300 1050 1210S1050 1080 1135 1020 1170 900 1130 860 1040 822 1030 780 1140 746 1170 680 1190 555 1240 480 1250 400 1290 340" stroke="#6c7f73" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M1170 680Q1230 710 1280 670" stroke="#6c7f73" stroke-width="1.3" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/></g>
+          <g class="map-marker" data-map-place="white-sand" transform="translate(720 500)" role="button" tabindex="0" aria-label="打开地点：白沙湾潮池"><title>打开白沙湾潮池详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="126" height="44" rx="4"/><circle class="marker-halo" r="16"/><circle class="marker-ring" r="11"/><text class="marker-index" y="3.5" text-anchor="middle">1</text><text class="map-marker-label" x="19" y="4">白沙湾潮池</text></g></g>
+          <g class="map-marker" data-map-place="crescent-beach" transform="translate(545 860)" role="button" tabindex="0" aria-label="打开地点：月牙沙滩"><title>打开月牙沙滩详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="113" height="44" rx="4"/><circle class="marker-halo" r="16"/><circle class="marker-ring" r="11"/><text class="marker-index" y="3.5" text-anchor="middle">2</text><text class="map-marker-label" x="19" y="4">月牙沙滩</text></g></g>
+          <g class="map-marker" data-map-place="saltmarsh" transform="translate(1240 340)" role="button" tabindex="0" aria-label="打开地点：盐沼边缘"><title>打开盐沼边缘详情</title><g class="marker-symbol"><rect class="marker-hit" x="-91" y="-22" width="113" height="44" rx="4"/><circle class="marker-halo" r="16"/><circle class="marker-ring" r="11"/><text class="marker-index" y="3.5" text-anchor="middle">3</text><text class="map-marker-label" x="-19" y="4" text-anchor="end">盐沼边缘</text></g></g>
+          <g class="map-marker selected" data-map-place="lighthouse-loop" transform="translate(1030 780)" role="button" tabindex="0" aria-label="打开地点：灯塔回环步道"><title>打开灯塔回环步道详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="137" height="44" rx="4"/><circle class="marker-halo" r="16"/><circle class="marker-ring" r="11"/><text class="marker-index" y="3.5" text-anchor="middle">4</text><text class="map-marker-label" x="19" y="4">灯塔回环步道</text></g></g>
+          <g class="map-marker" data-map-place="shimen-bay" transform="translate(1010 1110)" role="button" tabindex="0" aria-label="打开地点：石门湾"><title>打开石门湾详情</title><g class="marker-symbol"><rect class="marker-hit" x="-22" y="-22" width="101" height="44" rx="4"/><circle class="marker-halo" r="16"/><circle class="marker-ring" r="11"/><text class="marker-index" y="3.5" text-anchor="middle">5</text><text class="map-marker-label" x="19" y="4">石门湾</text></g></g>
+          <g class="map-marker" data-map-place="cliffwalk" transform="translate(1280 670)" role="button" tabindex="0" aria-label="打开地点：海崖观景步道"><title>打开海崖观景步道详情</title><g class="marker-symbol"><rect class="marker-hit" x="-115" y="-22" width="137" height="44" rx="4"/><circle class="marker-halo" r="16"/><circle class="marker-ring" r="11"/><text class="marker-index" y="3.5" text-anchor="middle">6</text><text class="map-marker-label" x="-19" y="4" text-anchor="end">海崖观景步道</text></g></g>
           <g class="map-label" aria-hidden="true"><text x="320" y="360" transform="rotate(-8 320 360)">南 方 海 峡</text><text x="1210" y="1300" transform="rotate(-24 1210 1300)">南 岬 高 地</text><text x="660" y="700" font-size="12" letter-spacing="4">白沙列岛</text></g>
         </svg>
       </div>
       <div class="canopy-shade" aria-hidden="true"></div>
       <header class="masthead">
-        <a class="brand" href="./" aria-label="Tidewalk 潮间首页"><span class="brand-mark"><svg class="icon"><use href="#i-waves"/></svg></span><span class="wordmark">tidewalk<span class="brand-period">.</span></span><span class="brand-cn">潮间</span></a>
-        <div class="masthead-meta"><span class="eyebrow light">海岸实地日志</span><span class="masthead-divider"></span><span class="weather"><svg class="icon"><use href="#i-sun"/></svg>晴 · 21°</span></div>
+        <a class="brand" href="./" aria-label="Tidewalk 潮间首页"><svg class="brand-mark icon"><use href="#i-waves"/></svg><span class="brand-cn">潮间</span><span class="wordmark">Tidewalk</span></a>
+        <div class="masthead-meta"><span>海岸步行指南</span><span class="weather"><svg class="icon"><use href="#i-sun"/></svg>21° · 晴<span>示例</span></span></div>
       </header>
-      <div class="map-story"><p class="map-kicker"><span></span> COASTAL FIELD NOTES&nbsp; / &nbsp;09</p><p class="map-headline">把时间，<br/>还给潮汐。</p><p class="map-caption">海岸很长，不妨慢慢走。</p></div>
-      <button type="button" class="map-selection" aria-label="打开当前靠岸地点详情" data-action="open-selected-place" aria-live="polite" data-place-id="lighthouse-loop"><span class="map-selection-icon"><svg class="icon"><use href="#i-lighthouse"/></svg></span><span class="selection-copy"><small>LAST LANDING&nbsp; / &nbsp;上次靠岸</small><strong>灯塔回环步道</strong><span>7.2 公里 · 南岬东侧</span></span><span class="selection-dot"></span><svg class="selection-arrow icon"><use href="#i-up-right"/></svg></button>
-      <div class="map-controls" aria-label="地图控制"><button type="button" aria-label="定位当前位置" data-action="locate"><svg class="icon"><use href="#i-locate"/></svg></button><div class="control-pair"><button type="button" aria-label="放大地图" data-action="zoom-in"><svg class="icon"><use href="#i-plus"/></svg></button><button type="button" aria-label="缩小地图" data-action="zoom-out"><svg class="icon"><use href="#i-minus"/></svg></button></div><button class="map-compass" type="button" aria-label="重置地图方向" data-action="reset-map"><span>N</span><svg class="icon"><use href="#i-compass"/></svg></button></div>
-      <div class="map-bottomline"><span class="map-status"><span class="live-dot"></span>南岬海岸&nbsp; / &nbsp;24.26° 北 · 121.68° 东</span><span class="map-scale"><i></i><span data-map-scale>2 km</span></span><span class="map-attribution">示意地形 · 非导航数据</span></div>
-      <span class="map-index" aria-hidden="true">24°26′ N<br/>121°68′ E</span>
+      <div class="map-story"><p class="map-kicker">地点示意图</p><p class="map-headline">南岬海岸</p><p class="map-caption"><span class="legend-point"></span>探索地点 <span class="legend-route"></span>海岸步道</p></div>
+      <button type="button" class="map-selection" aria-label="打开当前靠岸地点详情" data-action="open-selected-place" aria-live="polite" data-place-id="lighthouse-loop"><span class="map-selection-icon"><svg class="icon"><use href="#i-lighthouse"/></svg></span><span class="selection-copy"><small>当前地点</small><strong>灯塔回环步道</strong><span>7.2 公里 · 海岸步道</span></span><svg class="selection-arrow icon"><use href="#i-arrow"/></svg></button>
+      <div class="map-controls" aria-label="地图控制"><button type="button" aria-label="定位当前位置" data-action="locate" title="回到演示位置"><svg class="icon"><use href="#i-locate"/></svg></button><div class="control-pair"><button type="button" aria-label="放大地图" data-action="zoom-in"><svg class="icon"><use href="#i-plus"/></svg></button><button type="button" aria-label="缩小地图" data-action="zoom-out"><svg class="icon"><use href="#i-minus"/></svg></button></div><button class="map-compass" type="button" aria-label="重置地图方向" data-action="reset-map"><span>N</span><svg class="icon"><use href="#i-compass"/></svg></button></div>
+      <div class="map-bottomline"><span class="map-status">拖动浏览 · 滚轮缩放</span><span class="map-scale"><i></i><span data-map-scale>2 km</span></span><span class="map-attribution">示意地形，不用于导航</span></div>
     </section>
 
-    <main class="sheet">
+    <main class="sheet" id="field-journal" tabindex="-1">
       <header class="sheet-header">
-        <div class="heading-group"><p class="eyebrow">TIDEWALK&nbsp; / &nbsp;南岬海岸</p><div class="title-line"><h1>潮间</h1><span class="edition-tag">沿着潮线，收藏海岸</span></div></div>
-        <div class="header-end"><span class="header-date"><span>09 / 06</span><small>周六 · 海风轻柔</small></span><button class="blue-action" type="button" aria-label="记录足迹" data-action="open-log"><span><svg class="icon"><use href="#i-plus"/></svg></span>记一段</button><button class="icon-button" type="button" aria-label="分享潮间" data-action="share"><svg class="icon"><use href="#i-share"/></svg></button></div>
+        <div class="heading-group"><div class="title-line"><h1>南岬海岸</h1></div><p class="edition-tag">查看地点，记下走过的路。</p></div>
+        <div class="header-end"><button class="blue-action" type="button" aria-label="记录足迹" data-action="open-log"><svg class="icon"><use href="#i-plus"/></svg>记足迹</button><button class="icon-button" type="button" aria-label="分享潮间" data-action="share" title="分享潮间"><svg class="icon"><use href="#i-share"/></svg></button></div>
       </header>
-      <nav class="floating-nav" aria-label="主要导航"><div class="nav-capsule"><button type="button" class="nav-item active" data-view-target="explore" aria-label="探索" aria-current="page"><svg class="icon"><use href="#i-compass"/></svg><span>探索</span></button><button type="button" class="nav-item" data-view-target="footprints" aria-label="我的足迹"><svg class="icon"><use href="#i-footprint"/></svg><span>足迹</span></button><button type="button" class="nav-item" data-view-target="passport" aria-label="护照"><svg class="icon"><use href="#i-passport"/></svg><span>护照</span></button></div><button class="nav-search" type="button" aria-label="搜索地点" data-action="toggle-search"><svg class="icon"><use href="#i-search"/></svg></button></nav>
+      <nav class="floating-nav" aria-label="主要导航"><div class="nav-capsule"><button type="button" class="nav-item active" data-view-target="explore" aria-label="探索" aria-current="page"><svg class="icon"><use href="#i-compass"/></svg><span>探索</span></button><button type="button" class="nav-item" data-view-target="footprints" aria-label="我的足迹"><svg class="icon"><use href="#i-footprint"/></svg><span>足迹</span></button><button type="button" class="nav-item" data-view-target="passport" aria-label="护照"><svg class="icon"><use href="#i-passport"/></svg><span>护照</span></button></div><button class="nav-search search-button" type="button" aria-label="搜索地点" data-action="toggle-search"><svg class="icon"><use href="#i-search"/></svg></button></nav>
 
       <section class="view explore-view" data-view="explore">
-        <aside class="conditions-column">
-          <div class="section-intro"><div><p class="eyebrow">FIELD CONDITIONS&nbsp; / &nbsp;TODAY</p><h2>潮汐与海况</h2></div><span class="live-label"><i></i>模拟观测</span></div>
-          <article class="tide-well">
-            <div class="well-header"><span class="eyebrow">实时潮汐 · 南岬</span><span class="well-update">数据仅供演示</span></div>
-            <div class="tide-readout"><strong>1.82</strong><span>米</span><span class="tide-trend">涨潮中 <svg class="icon"><use href="#i-arrow"/></svg></span></div>
-            <div class="tide-next"><small>下一次满潮</small><b>16:42</b><span>预计 2.16 米</span></div>
-            <div class="tide-chart"><div class="chart-grid" aria-hidden="true"><span></span><span></span><span></span></div><svg class="tide-curve" viewBox="0 0 360 96" preserveAspectRatio="none" role="img" aria-label="今日模拟潮汐曲线"><defs><linearGradient id="tide-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#d56b4f" stop-opacity=".2"/><stop offset="1" stop-color="#d56b4f" stop-opacity="0"/></linearGradient></defs><path d="M0 39C38-2 57 1 91 51S143 94 176 54 219-5 253 20 312 93 360 60V96H0Z" fill="url(#tide-fill)"/><path d="M0 39C38-2 57 1 91 51S143 94 176 54 219-5 253 20 312 93 360 60" fill="none" stroke="#c8694e" stroke-width="2.5"/><path d="M239 0v96" stroke="#c8694e" stroke-opacity=".5" stroke-dasharray="3 4"/><circle cx="239" cy="11" r="5" fill="#c8694e" stroke="#f5f2e9" stroke-width="2.5"/></svg><span class="chart-now">此刻</span></div>
-            <div class="tide-scale"><span>06:00</span><span>12:00</span><span>18:00</span><span>00:00</span></div>
-            <div class="tide-extremes"><span>低潮 <b>09:18</b><small>0.63 米</small></span><span>满潮 <b>16:42</b><small>2.16 米</small></span></div>
-          </article>
-          <div class="field-window"><span class="window-rule">NEXT WINDOW</span><div><span>下一次潮池观察窗口</span><strong>06:10 <i>—</i> 08:00</strong><p>明日清晨 · 退潮前后</p></div><svg class="icon"><use href="#i-sun"/></svg></div>
-          <p class="data-disclaimer">潮汐与天气为模拟数据，不用于出行决策。</p>
-        </aside>
 
         <section class="nearby-column" aria-label="附近地点">
-          <div class="section-intro places-intro"><div><p class="eyebrow">THE COAST, CLOSE BY</p><h2>值得靠岸 <span class="result-count">6 个地点</span></h2></div><button class="search-button" type="button" aria-label="搜索地点" data-action="toggle-search"><svg class="icon"><use href="#i-search"/></svg></button></div>
-          <div class="chip-row" aria-label="地点分类"><button type="button" class="filter-chip active" data-filter="all" aria-pressed="true">全部地点 <span>06</span></button><button type="button" class="filter-chip" data-filter="tidepool" aria-pressed="false">潮池</button><button type="button" class="filter-chip" data-filter="beach" aria-pressed="false">沙滩</button><button type="button" class="filter-chip" data-filter="trail" aria-pressed="false">步道</button></div>
-          <div class="search-panel" data-testid="search-panel" hidden><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input type="search" placeholder="搜索海岸地点" aria-label="搜索海岸地点"/></label><button type="button" class="cancel-search" data-action="close-search">取消</button></div>
+          <div class="section-intro places-intro"><h2>海岸地点</h2><span class="result-count" role="status" aria-live="polite" aria-atomic="true">6 个地点</span></div>
+          <div class="chip-row" aria-label="地点分类"><button type="button" class="filter-chip active" data-filter="all" aria-pressed="true">全部 <span>6</span></button><button type="button" class="filter-chip" data-filter="tidepool" aria-pressed="false">潮池</button><button type="button" class="filter-chip" data-filter="beach" aria-pressed="false">沙滩</button><button type="button" class="filter-chip" data-filter="trail" aria-pressed="false">步道</button></div>
+          <div class="search-panel" id="place-search" data-testid="search-panel" hidden><label class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" placeholder="搜索海岸地点" aria-label="搜索海岸地点" autocomplete="off"/></label><button type="button" class="cancel-search" data-action="close-search">取消</button></div>
           <div class="place-list" data-testid="place-list">
             <button type="button" class="place-card" data-place-id="white-sand" data-place-type="tidepool" data-place-name="白沙湾潮池" data-distance="2.4" data-tide="0.6" aria-label="打开白沙湾潮池详情"><span class="place-number">01</span><span class="place-info"><h3>白沙湾潮池</h3><span class="place-description"><span class="place-tag">低潮可达</span>南岬东侧 · 岩礁潮池</span><span class="place-meta"><span><svg class="icon"><use href="#i-route"/></svg><b>2.4</b> 公里</span><span><svg class="icon"><use href="#i-waves"/></svg><strong>0.6</strong> 米</span></span></span><span class="row-arrow" aria-hidden="true"><svg class="icon"><use href="#i-arrow"/></svg></span></button>
             <button type="button" class="place-card" data-place-id="crescent-beach" data-place-type="beach" data-place-name="月牙沙滩" data-distance="4.1" data-tide="1.2" aria-label="打开月牙沙滩详情"><span class="place-number">02</span><span class="place-info"><h3>月牙沙滩</h3><span class="place-description">晨光长滩 · 西湾</span><span class="place-meta"><span><svg class="icon"><use href="#i-route"/></svg><b>4.1</b> 公里</span><span><svg class="icon"><use href="#i-waves"/></svg><strong>1.2</strong> 米</span></span></span><span class="row-arrow" aria-hidden="true"><svg class="icon"><use href="#i-arrow"/></svg></span></button>
@@ -95,26 +83,89 @@
             <button type="button" class="place-card" data-place-id="shimen-bay" data-place-type="beach" data-place-name="石门湾" data-distance="3.6" data-tide="0.9" aria-label="打开石门湾详情"><span class="place-number">05</span><span class="place-info"><h3>石门湾</h3><span class="place-description">玄武岩浅湾 · 灯塔西侧</span><span class="place-meta"><span><svg class="icon"><use href="#i-route"/></svg><b>3.6</b> 公里</span><span><svg class="icon"><use href="#i-waves"/></svg><strong>0.9</strong> 米</span></span></span><span class="row-arrow" aria-hidden="true"><svg class="icon"><use href="#i-arrow"/></svg></span></button>
             <button type="button" class="place-card" data-place-id="cliffwalk" data-place-type="trail" data-place-name="海崖观景步道" data-distance="3.2" data-tide="1.1" aria-label="打开海崖观景步道详情"><span class="place-number">06</span><span class="place-info"><h3>海崖观景步道</h3><span class="place-description">海风高地 · 北岬</span><span class="place-meta"><span><svg class="icon"><use href="#i-route"/></svg><b>3.2</b> 公里</span><span><svg class="icon"><use href="#i-waves"/></svg><strong>1.1</strong> 米</span></span></span><span class="row-arrow" aria-hidden="true"><svg class="icon"><use href="#i-arrow"/></svg></span></button>
           </div>
-          <div class="place-empty" hidden><svg class="icon"><use href="#i-search"/></svg><strong>还没有找到这段海岸</strong><p>换个关键词，或试试“全部地点”。</p><button type="button" class="text-link" data-action="clear-search">重新探索</button></div>
+          <div class="place-empty" hidden><svg class="icon"><use href="#i-search"/></svg><strong>没有匹配的地点</strong><p>换个关键词，或查看全部地点。</p><button type="button" class="text-link" data-action="clear-search">查看全部地点</button></div>
         </section>
 
+        <aside class="conditions-column">
+          <div class="section-intro"><h2>潮汐</h2><span class="live-label">南岬 · 示例海况</span></div>
+          <article class="tide-well">
+            <div class="tide-summary"><div class="tide-readout"><strong>1.82</strong><span>米</span><span class="tide-trend">涨潮 <svg class="icon"><use href="#i-up-right"/></svg></span></div><div class="tide-next"><small>下一次满潮</small><b>16:42</b><span>2.16 米</span></div></div>
+            <div class="tide-plot"><div class="tide-chart"><div class="chart-grid" aria-hidden="true"><span></span><span></span><span></span></div><svg class="tide-curve" viewBox="0 0 360 96" preserveAspectRatio="none" role="img" aria-label="今日模拟潮汐曲线，09:18 低潮 0.63 米，16:42 满潮 2.16 米"><path d="M0 37C22 49 38 78 66 78S169 9 214 9 304 78 360 70" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="tide-scale"><span>06:00</span><span>12:00</span><span>18:00</span><span>00:00</span></div></div>
+            <div class="tide-extremes"><span>低潮 <b>09:18</b><small>0.63 米</small></span><span>满潮 <b>16:42</b><small>2.16 米</small></span></div>
+          </article>
+          <div class="field-window"><span>潮池观察窗口</span><strong>明日 06:10–08:00</strong></div>
+          <p class="data-disclaimer">模拟潮汐，请以现场海况为准。</p>
+        </aside>
+
         <aside class="passport-column">
-          <div class="section-intro"><div><p class="eyebrow">A RECORD OF THE SHORE</p><h2>探索护照</h2></div><svg class="icon section-icon"><use href="#i-passport"/></svg></div>
-          <article class="passport-card passport-navy" data-testid="passport-card"><div class="passport-topline"><svg class="icon"><use href="#i-passport"/></svg><span>私人海岸档案</span><span class="passport-id">TW&nbsp; / &nbsp;028</span></div><div class="passport-header"><div><p class="passport-title">海岸探索总记录</p><p class="passport-micro">海岸日志 · 潮汐手记 · 探索档案</p></div></div><div class="passport-grid"><div><span>已探索海岸</span><p><strong>28</strong><small>处</small></p></div><div><span>累计步行</span><p><strong data-total-distance>186</strong><small>公里</small></p></div><div><span>潮池发现</span><p><strong>42</strong><small>种</small></p></div><div><span>记录天数</span><p><strong>17</strong><small>天</small></p></div></div><button class="passport-footer" type="button" data-action="open-passport"><span>展开我的探索护照</span><svg class="icon"><use href="#i-arrow"/></svg></button></article>
-          <div class="passport-signoff"><span class="signoff-line"></span><span>海岸没有终点，探索也是。</span></div>
+          <div class="section-intro"><h2>探索护照</h2><span class="record-label">我的记录</span></div>
+          <article class="passport-card passport-navy" data-testid="passport-card">
+            <div class="passport-grid">
+              <div><span>已探索海岸</span><p><strong data-total-places>28</strong><small>处</small></p></div>
+              <div><span>累计步行</span><p><strong data-total-distance>186</strong><small>公里</small></p></div>
+              <div><span>潮池发现</span><p><strong>42</strong><small>种</small></p></div>
+              <div><span>记录天数</span><p><strong data-total-days>17</strong><small>天</small></p></div>
+            </div>
+            <button class="passport-footer" type="button" data-action="open-passport"><span>查看探索护照</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          </article>
+          <p class="record-source">初始统计为演示数据，新增足迹保存在此浏览器。</p>
         </aside>
       </section>
 
-      <section class="view place-detail-view" data-view="place" hidden aria-labelledby="place-detail-heading"><div class="place-detail-head"><button type="button" class="detail-back" aria-label="返回附近地点" data-action="back-to-explore"><svg class="icon"><use href="#i-arrow"/></svg>返回附近地点</button><div><p class="eyebrow" data-place-category></p><h2 id="place-detail-heading" data-place-detail-title></h2><p class="place-detail-description" data-place-detail-description></p></div></div><div class="place-detail-layout"><article class="place-detail-card"><p class="eyebrow">靠岸信息 · 演示数据</p><div class="place-detail-stats"><div><span>单程距离</span><strong><span data-place-distance></span> <small>公里</small></strong></div><div><span>建议潮位</span><strong><span data-place-tide></span> <small>米</small></strong></div><div><span>海岸类型</span><strong data-place-type-label></strong></div></div><div class="place-detail-note"><svg class="icon"><use href="#i-waves"/></svg><div><span>靠岸提示</span><p data-place-advice></p></div></div><p class="data-disclaimer">潮位与路况为示例信息，请以现场海况和安全提示为准。</p><button class="save-log place-record-button" type="button" data-action="record-selected-place">记录这里的足迹 <svg class="icon"><use href="#i-arrow"/></svg></button></article><aside class="place-detail-aside"><span class="detail-aside-mark"><svg class="icon"><use href="#i-compass"/></svg></span><p>慢一点，听潮水把海岸说完。</p><span>潮间 · 海岸探索手记</span></aside></div></section>
+      <section class="view place-detail-view" data-view="place" hidden aria-labelledby="place-detail-heading"><div class="place-detail-head"><button type="button" class="detail-back" aria-label="返回附近地点" data-action="back-to-explore"><svg class="icon"><use href="#i-arrow"/></svg>返回地点列表</button><div><p class="eyebrow" data-place-category></p><h2 id="place-detail-heading" data-place-detail-title></h2><p class="place-detail-description" data-place-detail-description></p></div></div><div class="place-detail-layout"><article class="place-detail-card"><div class="place-detail-stats"><div><span>单程距离</span><strong><span data-place-distance></span> <small>公里</small></strong></div><div><span>建议潮位</span><strong><span data-place-tide></span> <small>米</small></strong></div><div><span>海岸类型</span><strong data-place-type-label></strong></div></div><div class="place-detail-note"><svg class="icon"><use href="#i-waves"/></svg><div><span>到访提示</span><p data-place-advice></p></div></div><p class="data-disclaimer">潮位与路况为示例，请以现场海况为准。</p><button class="save-log place-record-button" type="button" data-action="record-selected-place">记录这里的足迹 <svg class="icon"><use href="#i-plus"/></svg></button></article></div></section>
 
-      <section class="view footprints-view" data-view="footprints" hidden><div class="footprints-hero"><div><p class="eyebrow">YOUR COASTLINE, OVER TIME</p><h2>我的足迹</h2><p>记录走过的路，也记得停下来的时刻。</p></div><div class="hero-stat"><strong data-testid="distance-total" data-total-distance>186</strong><span>公里</span><small>累计步行</small></div></div><div class="footprints-layout"><div><div class="section-heading"><h3>最近记录</h3><span>九月 · 你的海岸日记</span></div><div class="log-list" data-testid="log-list"><article class="log-entry"><div class="log-date"><strong>06</strong><span>九月</span></div><div><h3>南岬灯塔</h3><p>晨间回环 · 7.2 公里 · 1 小时前</p></div><span class="log-status"><svg class="icon"><use href="#i-check"/></svg>已记录</span></article><article class="log-entry"><div class="log-date"><strong>04</strong><span>九月</span></div><div><h3>白沙湾潮池</h3><p>退潮观察 · 2.4 公里 · 2 天前</p></div><span class="log-status"><svg class="icon"><use href="#i-check"/></svg>已记录</span></article></div></div><aside><div class="stats-row"><div><span>记录地点</span><p><strong>28</strong>处</p></div><div><span>探索天数</span><p><strong>17</strong>天</p></div><div><span>潮池发现</span><p><strong>42</strong>种</p></div></div><div class="empty-prompt"><svg class="icon"><use href="#i-route"/></svg><strong>下一段海岸，等你记录</strong><p>把今天的靠岸放进探索护照。</p><button type="button" class="text-link" data-action="open-log">新增记录 <svg class="icon"><use href="#i-arrow"/></svg></button></div></aside></div></section>
+      <section class="view footprints-view" data-view="footprints" hidden>
+        <div class="footprints-hero"><div><h2>我的足迹</h2><p>走过的地点和距离，按时间保存在这里。</p></div><div class="hero-stat"><strong data-testid="distance-total" data-total-distance>186</strong><span>公里</span><small>累计步行</small></div></div>
+        <div class="footprints-layout"><div>
+          <div class="section-heading"><h3>最近记录</h3></div>
+          <div class="log-list" data-testid="log-list">
+            <article class="log-entry"><div class="log-date"><strong>06</strong><span>九月</span></div><div><h3>南岬灯塔</h3><p>晨间回环 · 7.2 公里 · 演示记录</p></div><span class="log-status"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>示例</span></article>
+            <article class="log-entry"><div class="log-date"><strong>04</strong><span>九月</span></div><div><h3>白沙湾潮池</h3><p>退潮观察 · 2.4 公里 · 演示记录</p></div><span class="log-status"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>示例</span></article>
+          </div>
+        </div><aside>
+          <div class="stats-row"><div><span>记录地点</span><p><strong data-total-places>28</strong>处</p></div><div><span>探索天数</span><p><strong data-total-days>17</strong>天</p></div><div><span>潮池发现</span><p><strong>42</strong>种</p></div></div>
+          <div class="empty-prompt"><strong>记下这次步行</strong><p>新增足迹保存在此浏览器，初始统计为演示数据。</p><button type="button" class="text-link" data-action="open-log">新增记录 <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+        </aside></div>
+      </section>
 
-      <section class="view passport-view" data-view="passport" hidden><div class="passport-intro"><p class="eyebrow">YOUR FIELD ARCHIVE</p><h2>探索护照</h2><p>你的海岸档案，从第一脚湿沙开始。</p></div><div class="passport-detail-layout"><article class="passport-card passport-teal large-passport"><div class="passport-topline"><svg class="icon"><use href="#i-passport"/></svg><span>私人海岸档案</span><span class="passport-id">TW&nbsp; / &nbsp;028</span></div><div class="passport-header"><div><p class="passport-title">海岸探索者</p><p class="passport-micro">探索编号 · 潮汐行者 · TW–028</p></div></div><div class="passport-grid"><div><span>已探索海岸</span><p><strong>28</strong><small>处</small></p></div><div><span>累计步行</span><p><strong data-total-distance>186</strong><small>公里</small></p></div><div><span>潮池发现</span><p><strong>42</strong><small>种</small></p></div><div><span>最远靠岸</span><p><strong>64</strong><small>公里</small></p></div></div><button class="passport-footer" type="button" data-action="open-log"><span>记录新的海岸足迹</span><svg class="icon"><use href="#i-plus"/></svg></button></article><div class="collection"><h3>探索印记</h3><p>属于你的，那些小小里程碑。</p><div class="badge-row"><div class="badge"><span><svg class="icon"><use href="#i-sun"/></svg></span><div><strong>晨光猎人</strong><small>连续 04 天与日出相遇</small></div><span>01</span></div><div class="badge"><span><svg class="icon"><use href="#i-shell"/></svg></span><div><strong>潮池档案员</strong><small>发现 42 种潮间生灵</small></div><span>02</span></div><div class="badge"><span><svg class="icon"><use href="#i-route"/></svg></span><div><strong>远岸行者</strong><small>累计行走 186 公里</small></div><span>03</span></div></div></div></div></section>
-      <footer class="sheet-footer"><span><svg class="icon"><use href="#i-waves"/></svg>潮间 · 用脚步收藏海岸</span><span>程序化地图 · 模拟观测</span></footer>
+      <section class="view passport-view" data-view="passport" hidden>
+        <div class="passport-intro"><h2>探索护照</h2><p>每一次记录，都汇入这份海岸档案。</p></div>
+        <div class="passport-detail-layout">
+          <article class="passport-card passport-teal large-passport">
+            <div class="passport-topline"><svg class="icon" aria-hidden="true"><use href="#i-passport"/></svg><span>我的海岸记录</span></div>
+            <p class="passport-micro">初始统计为演示数据</p>
+            <div class="passport-grid">
+              <div><span>已探索海岸</span><p><strong data-total-places>28</strong><small>处</small></p></div>
+              <div><span>累计步行</span><p><strong data-total-distance>186</strong><small>公里</small></p></div>
+              <div><span>潮池发现</span><p><strong>42</strong><small>种</small></p></div>
+              <div><span>最远靠岸</span><p><strong data-longest-distance>64</strong><small>公里</small></p></div>
+            </div>
+            <button class="passport-footer" type="button" data-action="open-log"><span>记录新的海岸足迹</span><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+          </article>
+          <div class="collection"><h3>记录摘要</h3><div class="badge-row">
+            <div class="badge"><span><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></span><div><strong>清晨观察</strong><small>4 天晨间记录 · 示例</small></div></div>
+            <div class="badge"><span><svg class="icon" aria-hidden="true"><use href="#i-shell"/></svg></span><div><strong>潮池观察</strong><small>42 种观察记录 · 示例</small></div></div>
+            <div class="badge"><span><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg></span><div><strong>步行里程</strong><small data-distance-summary>累计行走 186 公里</small></div></div>
+          </div></div>
+        </div>
+      </section>
+      <footer class="sheet-footer"><span>潮间 Tidewalk</span><span>地点与海况均为演示</span></footer>
     </main>
   </div>
 
-  <dialog class="log-dialog" data-testid="log-dialog" aria-labelledby="log-title"><form class="log-form" data-log-form><div class="dialog-top"><div><p class="eyebrow">LEAVE A FIELD NOTE</p><h2 id="log-title">记录一段靠岸</h2></div><button type="button" class="dialog-close" aria-label="关闭记录窗口" data-action="close-log"><svg class="icon"><use href="#i-close"/></svg></button></div><label>地点名称<input name="place" aria-label="地点名称" required maxlength="80" placeholder="例如：月牙岬"/></label><div class="form-row"><label>步行距离<span class="input-with-unit"><input name="distance" aria-label="步行距离" type="number" min="0.1" max="999" step="0.1" required placeholder="0.0"/><span>公里</span></span></label><label>今日潮线<span class="input-with-unit"><input name="tide" aria-label="今日潮线" type="number" min="0" max="20" step="0.01" placeholder="1.20"/><span>米</span></span></label></div><p class="form-hint">这一刻的海岸，值得被好好记住。</p><button class="save-log" type="submit">保存记录 <svg class="icon"><use href="#i-arrow"/></svg></button></form></dialog>
+  <dialog class="log-dialog" data-testid="log-dialog" aria-labelledby="log-title">
+    <form class="log-form" data-log-form>
+      <div class="dialog-top"><div><h2 id="log-title">记录足迹</h2></div><button type="button" class="dialog-close" aria-label="关闭记录窗口" data-action="close-log"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <label>地点名称 <span class="field-required">必填</span><input name="place" aria-label="地点名称" aria-describedby="log-error" required maxlength="80" placeholder="例如：月牙岬" autofocus/></label>
+      <div class="form-row">
+        <label>步行距离 <span class="field-required">必填 · 0.1–999 公里</span><span class="input-with-unit"><input name="distance" aria-label="步行距离" type="number" inputmode="decimal" min="0.1" max="999" step="0.1" required placeholder="0.0"/><span>公里</span></span></label>
+        <label>今日潮线 <span class="field-required">选填 · 0–20 米</span><span class="input-with-unit"><input name="tide" aria-label="今日潮线" type="number" inputmode="decimal" min="0" max="20" step="0.01" placeholder="1.20"/><span>米</span></span></label>
+      </div>
+      <p class="form-error" id="log-error" role="alert" hidden></p>
+      <p class="form-hint">足迹保存在此浏览器，换台设备不会同步。</p>
+      <button class="save-log" type="submit">保存记录 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+    </form>
+  </dialog>
   <div class="toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="./app.js"></script>
 </body>

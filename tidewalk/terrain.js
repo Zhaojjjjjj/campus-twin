@@ -58,11 +58,11 @@ function drawRelief(ctx) {
       const value = heights[index];
       const dx = heights[y * GRID + Math.min(GRID - 1, x + 1)] - heights[y * GRID + Math.max(0, x - 1)];
       const dy = heights[Math.min(GRID - 1, y + 1) * GRID + x] - heights[Math.max(0, y - 1) * GRID + x];
-      const light = Math.max(-24, Math.min(24, -(dx + dy) * 320));
+      const light = Math.max(-9, Math.min(9, -(dx + dy) * 145));
       const green = Math.min(1, Math.max(0, value - .15));
-      pixels.data[index * 4] = 218 - green * 76 + light;
-      pixels.data[index * 4 + 1] = 215 - green * 48 + light;
-      pixels.data[index * 4 + 2] = 177 - green * 59 + light;
+      pixels.data[index * 4] = 234 - green * 32 + light;
+      pixels.data[index * 4 + 1] = 236 - green * 25 + light;
+      pixels.data[index * 4 + 2] = 219 - green * 27 + light;
       pixels.data[index * 4 + 3] = 255;
     }
   }
@@ -94,8 +94,8 @@ function drawContours(ctx) {
         }
       }
     }
-    ctx.strokeStyle = levelIndex % 3 === 0 ? '#607e645c' : '#6e886742';
-    ctx.lineWidth = levelIndex % 3 === 0 ? 1.4 : .85;
+    ctx.strokeStyle = levelIndex % 3 === 0 ? '#75846c50' : '#7b8b7133';
+    ctx.lineWidth = levelIndex % 3 === 0 ? 1.2 : .7;
     ctx.stroke();
   }
 }
@@ -108,14 +108,14 @@ export function renderTerrain(canvas, resolution = 2000) {
   if (!ctx) return;
   ctx.scale(resolution / SIZE, resolution / SIZE);
   const sea = ctx.createLinearGradient(100, 0, 1550, 1400);
-  sea.addColorStop(0, '#315e5c');
-  sea.addColorStop(.46, '#54847b');
-  sea.addColorStop(1, '#7c9c88');
+  sea.addColorStop(0, '#bfd3d9');
+  sea.addColorStop(.46, '#b8cfd5');
+  sea.addColorStop(1, '#c7d8d6');
   ctx.fillStyle = sea;
   ctx.fillRect(0, 0, SIZE, SIZE);
 
-  // Widely spaced soundings and shelf lines leave quiet water for the atlas typography.
-  ctx.strokeStyle = '#d8e4cb16';
+  // Faint shelf lines and survey crosses preserve detail without competing with places.
+  ctx.strokeStyle = '#527b8917';
   ctx.lineWidth = 1;
   for (let index = 0; index < 7; index++) {
     ctx.beginPath();
@@ -124,7 +124,7 @@ export function renderTerrain(canvas, resolution = 2000) {
     ctx.bezierCurveTo(170 + index * 40, 1340, 300 + index * 55, 1490, 240 + index * 59, 1640);
     ctx.stroke();
   }
-  ctx.strokeStyle = '#e8edd126';
+  ctx.strokeStyle = '#527b8933';
   for (let x = 180; x < SIZE; x += 240) {
     for (let y = 180; y < SIZE; y += 240) {
       ctx.beginPath(); ctx.moveTo(x - 4, y); ctx.lineTo(x + 4, y); ctx.moveTo(x, y - 4); ctx.lineTo(x, y + 4); ctx.stroke();
@@ -132,7 +132,7 @@ export function renderTerrain(canvas, resolution = 2000) {
   }
 
   ctx.lineJoin = 'round';
-  for (const [width, color] of [[100, '#c0d5b30c'], [57, '#b2cfb521'], [25, '#bcd4b842'], [8, '#d4d9b9b0']]) {
+  for (const [width, color] of [[100, '#dbe6dd16'], [57, '#dce7dc44'], [25, '#e4e9d45c'], [8, '#f5f0d7b0']]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
     ctx.stroke(coast);
@@ -143,13 +143,13 @@ export function renderTerrain(canvas, resolution = 2000) {
   drawContours(ctx);
 
   // Saltmarsh channels and a few dry gullies add recognizable coastal structure.
-  ctx.strokeStyle = '#6c957e';
+  ctx.strokeStyle = '#96afa2';
   ctx.lineWidth = 3.5;
   ctx.beginPath();
   ctx.moveTo(1170, 332); ctx.bezierCurveTo(1210, 328, 1210, 274, 1260, 284); ctx.bezierCurveTo(1290, 290, 1258, 346, 1312, 350);
   ctx.moveTo(1222, 292); ctx.bezierCurveTo(1250, 270, 1220, 237, 1260, 229);
   ctx.stroke();
-  ctx.strokeStyle = '#6f896246';
+  ctx.strokeStyle = '#8a9b7a46';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
   ctx.moveTo(1428, 590); ctx.bezierCurveTo(1340, 620, 1370, 715, 1290, 735); ctx.bezierCurveTo(1200, 750, 1230, 815, 1140, 850);
@@ -158,10 +158,10 @@ export function renderTerrain(canvas, resolution = 2000) {
   ctx.restore();
 
   ctx.lineWidth = 2.2;
-  ctx.strokeStyle = '#f1e8bfbd';
+  ctx.strokeStyle = '#f5f0d5';
   ctx.stroke(coast);
   ctx.lineWidth = .8;
-  ctx.strokeStyle = '#526e5260';
+  ctx.strokeStyle = '#71836b7a';
   ctx.stroke(coast);
 
   // A small repeatable print texture, instead of reading back millions of canvas pixels.
@@ -175,7 +175,7 @@ export function renderTerrain(canvas, resolution = 2000) {
     pixels.data[index + 3] = 255;
   }
   grainContext.putImageData(pixels, 0, 0);
-  ctx.globalAlpha = .035;
+  ctx.globalAlpha = .018;
   ctx.fillStyle = ctx.createPattern(grain, 'repeat');
   ctx.fillRect(0, 0, SIZE, SIZE);
   ctx.globalAlpha = 1;

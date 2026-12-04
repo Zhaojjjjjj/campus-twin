@@ -61,7 +61,7 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
       id, type: 'elevator', name: `${cfg.id}座 电梯${shaft + 1}`,
       buildingId: cfg.id, buildingName: cfg.name, floorIdx: 0,
       meta: { 品牌: 'FastLift', 载重: '1000kg', 层站: `${cfg.floors}层${cfg.floors}站`, 编号: id, floorH: cfg.floorH, floors: cfg.floors }
-    }, { status: 'online' });
+    });
     const cab = new THREE.Group();
     cab.name = `elevator-cab-${id}`;
     cab.userData.pick = { kind: 'asset', id };
@@ -97,13 +97,18 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
   let explodeTarget = 0;
   const gap = cfg.floorH;
 
+  let visibilityKey = '';
   function visibility() {
     const expanded = mode === 'building' && explode > 0.01;
+    const key = `${mode}:${activeFloor}:${expanded}`;
+    if (key === visibilityKey) return;
+    visibilityKey = key;
     facade.group.visible = mode !== 'floor' && !expanded;
     floors.forEach((floor, i) => {
       const active = expanded || (mode === 'floor' && i === activeFloor);
       floor.group.visible = active;
-      floor.setActive(active);
+      floor.setActive(active, active && !expanded);
+      floor.setRoomLabelsVisible(!expanded);
       floorLabels[i].visible = expanded;
     });
   }
