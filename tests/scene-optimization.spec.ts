@@ -208,3 +208,101 @@ test('展开动画逐帧只更新位置，呈现模式越过阈值才应用激�
   expect(result.activations).toBe(result.expected);
   expect(result.topY).toBeGreaterThan(result.normalY * 1.9);
 });
+
+test('展开视图隐藏房间标签仅保留楼层标签，收起并单层显示后恢复房间标签', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => window.__twin.enterBuilding('A'));
+  await page.keyboard.press('e');
+  await expect.poll(() => page.evaluate(() =>
+    window.__twin.buildings[0].floors.filter(f => f.interior.visible && f.group.visible).length
+  )).toBe(8);
+  const roomLabelVisibility = () => page.evaluate(() => {
+    const labels: boolean[] = [];
+    for (const floor of window.__twin.buildings[0].floors) {
+      floor.interior.traverse(object => { if (object.name.startsWith('room-label-')) labels.push(object.visible); });
+    }
+    return labels;
+  });
+  const floorLabelsVisibleCount = () => page.evaluate(() =>
+    window.__twin.buildings[0].group.children.filter((c: any) => c.isSprite && c.visible).length
+  );
+  const expandedRoomLabels = await roomLabelVisibility();
+  expect(expandedRoomLabels.length).toBeGreaterThan(0);
+  expect(expandedRoomLabels.every(value => value === false)).toBe(true);
+  expect(await floorLabelsVisibleCount()).toBe(8);
+
+  await page.keyboard.press('e');
+  await expect.poll(() => page.evaluate(() =>
+    window.__twin.buildings[0].floors.filter(f => f.interior.visible && f.group.visible).length
+  )).toBe(0);
+  await page.evaluate(() => window.__twin.enterFloor(0));
+  const singleFloorLabels = await page.evaluate(() => {
+    const labels: boolean[] = [];
+    window.__twin.buildings[0].floors[0].interior.traverse(object => { if (object.name.startsWith('room-label-')) labels.push(object.visible); });
+    return labels;
+  });
+  expect(singleFloorLabels.length).toBeGreaterThan(0);
+  expect(singleFloorLabels.every(Boolean)).toBe(true);
+  expect(await floorLabelsVisibleCount()).toBe(0);
+});
+
+test('房间聚焦后退出恢复标签，再展开仍按展开规则隐藏房间标签', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => { window.__twin.enterBuilding('A'); window.__twin.enterFloor(1); });
+  await page.locator('#room-select').selectOption('A-F2-R1');
+  const roomLabelsFor = (floorIdx: number) => page.evaluate(idx => {
+    const labels: boolean[] = [];
+    window.__twin.buildings[0].floors[idx].interior.traverse(object => { if (object.name.startsWith('room-label-')) labels.push(object.visible); });
+    return labels;
+  }, floorIdx);
+  const focused = await roomLabelsFor(1);
+  expect(focused.length).toBeGreaterThan(0);
+  expect(focused.every(value => value === false)).toBe(true);
+
+  await page.keyboard.press('Escape');
+  const afterLeave = await roomLabelsFor(1);
+  expect(afterLeave.length).toBeGreaterThan(0);
+  expect(afterLeave.every(Boolean)).toBe(true);
+
+  await page.keyboard.press('e');
+  await expect.poll(() => page.evaluate(() =>
+    window.__twin.buildings[0].floors.filter(f => f.interior.visible && f.group.visible).length
+  )).toBe(8);
+  const expanded = await roomLabelsFor(1);
+  expect(expanded.length).toBeGreaterThan(0);
+  expect(expanded.every(value => value === false)).toBe(true);
+  expect(await page.evaluate(() =>
+    window.__twin.buildings[0].group.children.filter((c: any) => c.isSprite && c.visible).length
+  )).toBe(8);
+  await page.evaluate(() => window.__twin.enterBuilding('B'));
+  expect((await roomLabelsFor(1)).every(Boolean)).toBe(true);
+  await page.evaluate(() => { window.__twin.enterBuilding('A'); window.__twin.enterFloor(1); });
+  expect((await roomLabelsFor(1)).every(Boolean)).toBe(true);
+});
+
+test('楼层房间标签可见性方法缓存引用，重复调用不重新遍历场景树', async ({ page }) => {
+  await ready(page);
+  const result = await page.evaluate(() => {
+    const floor = window.__twin.buildings[0].floors[0];
+    let traverseCalls = 0;
+    const originalTraverse = floor.interior.traverse.bind(floor.interior);
+    (floor.interior as any).traverse = function (...args: any[]) { traverseCalls++; return (originalTraverse as any)(...args); };
+    try {
+      (floor as any).setRoomLabelsVisible(false);
+      const afterFirst = traverseCalls;
+      let hiddenCount = 0;
+      originalTraverse((object: any) => { if (object.name.startsWith('room-label-') && object.visible === false) hiddenCount++; });
+      (floor as any).setRoomLabelsVisible(true);
+      (floor as any).setRoomLabelsVisible(false);
+      (floor as any).setRoomLabelsVisible(true);
+      const afterRepeat = traverseCalls;
+      let visibleCount = 0;
+      originalTraverse((object: any) => { if (object.name.startsWith('room-label-') && object.visible === true) visibleCount++; });
+      return { afterFirst, afterRepeat, hiddenCount, visibleCount };
+    } finally { (floor.interior as any).traverse = originalTraverse; }
+  });
+  expect(result.afterFirst).toBe(0);
+  expect(result.afterRepeat).toBe(0);
+  expect(result.hiddenCount).toBeGreaterThan(0);
+  expect(result.visibleCount).toBe(result.hiddenCount);
+});

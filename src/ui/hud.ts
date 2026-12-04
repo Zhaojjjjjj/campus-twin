@@ -174,6 +174,19 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   let explodeOn = false;
   let bldItems: HudBldItem[] = [];
   let statsSnapshot: string | undefined;
+  let selectedFloor: HTMLButtonElement | null = null;
+
+  const revealSelectedFloor = (): void => {
+    if (!selectedFloor || !floorButtons.clientWidth) return;
+    const left = selectedFloor.offsetLeft, right = left + selectedFloor.offsetWidth;
+    if (left < floorButtons.scrollLeft) floorButtons.scrollLeft = left;
+    else if (right > floorButtons.scrollLeft + floorButtons.clientWidth) floorButtons.scrollLeft = right - floorButtons.clientWidth;
+  };
+  const floorBoundsObserver = new ResizeObserver(() => {
+    revealSelectedFloor();
+    floorIndicator.sync(false);
+  });
+  floorBoundsObserver.observe(floorButtons);
 
   const sceneTop = root.querySelector<HTMLElement>('.scene-top')!;
   const syncSceneBounds = (): void => {
@@ -279,6 +292,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     }
     if (hour === undefined || !Number.isFinite(hour)) return;
     slider.value = String(clampHour(hour));
+    slider.style.setProperty('--time-progress', String(Number(slider.value) / 24));
     for (const [button, preset] of [[dayButton, 10], [nightButton, 21]] as const) {
       const selected = Math.abs(hour - preset) < 0.05;
       button.classList.toggle('active', selected);
@@ -376,6 +390,11 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     if (curMode !== 'building') syncExploded(false);
     tip.hidden = true;
     toolbarHints.hide();
+    const nextSelectedFloor = dock.hidden ? null : floorButtons.querySelector<HTMLButtonElement>('button.active');
+    if (nextSelectedFloor !== selectedFloor) {
+      selectedFloor = nextSelectedFloor;
+      revealSelectedFloor();
+    }
     floorIndicator.sync();
     syncSceneBounds();
   };
@@ -550,6 +569,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   setNavOpen(false);
   syncView('perspective');
   syncExploded(false);
+  syncClock(fmtHour(Number(slider.value)), Number(slider.value));
   renderContext();
   return hud;
 }

@@ -159,6 +159,8 @@ test.describe('Tidewalk 海岸探索 demo', () => {
       await page.setViewportSize({ width, height: width === 1440 ? 960 : 812 });
       await page.reload();
       const map = page.locator('.canopy');
+      await map.scrollIntoViewIfNeeded();
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
       const scene = page.locator('.map-scene');
       const box = await map.boundingBox();
       expect(box).not.toBeNull();
@@ -167,8 +169,7 @@ test.describe('Tidewalk 海岸探索 demo', () => {
       await page.mouse.down();
       await page.mouse.move(box!.x + box!.width * 0.78, box!.y + box!.height * 0.67, { steps: 3 });
       await page.mouse.up();
-      const after = await scene.evaluate(element => getComputedStyle(element).transform);
-      expect(after).not.toBe(before);
+      await expect.poll(() => scene.evaluate(element => getComputedStyle(element).transform)).not.toBe(before);
       await expect(page.locator('[data-testid="map-canvas"]')).toHaveAttribute('data-zoom', '1');
       const bounds = await page.evaluate(() => {
         const canopy = document.querySelector('.canopy')!.getBoundingClientRect();

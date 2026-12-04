@@ -108,6 +108,7 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
       const active = expanded || (mode === 'floor' && i === activeFloor);
       floor.group.visible = active;
       floor.setActive(active, active && !expanded);
+      floor.setRoomLabelsVisible(!expanded);
       floorLabels[i].visible = expanded;
     });
   }

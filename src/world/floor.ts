@@ -18,6 +18,7 @@ export interface FloorBuild {
   shaftDoors: { setOpening(k: number): void; pickId: string }[];
   shaftStops: { x: number; z: number }[];
   setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
+  setRoomLabelsVisible(visible: boolean): void;
   update(dt: number, time: number, env: PropEnv): void;
 }
 const TOP = 0.3;
@@ -324,6 +325,14 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     light.position.set(b.w * fraction, Math.max(2.5, ceilY - .55), zone === 1 ? b.d * .15 : -b.d * .1);
     interior.add(light); return light;
   });
+  const roomLabels: THREE.Object3D[] = [];
+  interior.traverse(object => { if (object.name.startsWith('room-label-')) roomLabels.push(object); });
+  let roomLabelsVisible = true;
+  function setRoomLabelsVisible(visible: boolean) {
+    if (roomLabelsVisible === visible) return;
+    roomLabelsVisible = visible;
+    for (const label of roomLabels) label.visible = visible;
+  }
   const updateLightPools = () => {
     const ratio = enabledCount / Math.max(1, lightOn.length);
     pools.forEach(light => { light.intensity = lighting ? 23 * ratio : 0; });
@@ -353,5 +362,5 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     pools.forEach(light=>{light.visible=lighting;});
     updateLightPools();
   }
-  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,applyState,update};
+  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,applyState,update};
 }

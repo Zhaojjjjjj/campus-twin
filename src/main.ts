@@ -57,7 +57,7 @@ selection.visible = false;
 engine.scene.add(selection);
 
 function formatTime(hour: number) {
-  const minutes = Math.round(hour * 60) % 1440;
+  const minutes = Math.round(hour * 60);
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
@@ -152,9 +152,7 @@ function resetView(duration = 1.0) {
 }
 
 function setRoomLabels(visible: boolean) {
-  currentBuilding?.floors[currentFloor]?.interior.traverse(object => {
-    if (object.name.startsWith('room-label-')) object.visible = visible;
-  });
+  currentBuilding?.floors[currentFloor]?.setRoomLabelsVisible(visible);
 }
 function focusRoom(id: string) {
   if (mode !== 'floor' || !currentBuilding) return;

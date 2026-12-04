@@ -6,6 +6,7 @@ declare global {
     __motionHud: Hud;
     __motionCalls: string[];
     __motionDetail: HTMLElement;
+    __polishFloor: HTMLButtonElement;
   }
 }
 
@@ -23,8 +24,9 @@ async function fixture(page: Page, reducedMotion: 'reduce' | 'no-preference' = '
     const hud = createHud(document.querySelector<HTMLElement>('#ui')!, {
       onBuilding(id) { building = id; hud.setContext('building', id); },
       onFloor(idx) { window.__motionCalls.push(`floor:${idx}`); hud.setContext('floor', building, idx); },
+      onRoom() {},
       onHome() { hud.setContext('campus'); }, onBuildingLevel() { hud.setContext('building', building); },
-      onAlarm() {}, onExplode() {}, onTime() {},
+      onAlarm() {}, onExplode() {}, onTime(hour) { window.__motionCalls.push(`time:${hour}`); },
       onView(view) { window.__motionCalls.push(`view:${view}`); },
       onReset() { window.__motionCalls.push('reset'); }, onZoom(factor) { window.__motionCalls.push(`zoom:${factor}`); }
     });
@@ -302,4 +304,147 @@ test('手机长按工具释放后不留下由延迟焦点触发的提示', async
   await expect(page.locator('#tool-hint')).toBeHidden();
   expect(await page.evaluate(() => window.__motionCalls)).toContain('reset');
   await context.close();
+});
+
+async function selectedFloorGeometry(page: Page) {
+  return page.evaluate(() => {
+    const list = document.querySelector<HTMLElement>('#floor-buttons')!;
+    const button = list.querySelector<HTMLButtonElement>('button.active')!;
+    const marker = list.querySelector<HTMLElement>('.selection-indicator')!;
+    const container = list.getBoundingClientRect(), selected = button.getBoundingClientRect(), indicator = marker.getBoundingClientRect();
+    const left = container.left + list.clientLeft;
+    return {
+      visible: list.clientWidth > 0 && selected.left >= left - 1 && selected.right <= left + list.clientWidth + 1,
+      error: Math.max(Math.abs(selected.left - indicator.left), Math.abs(selected.width - indicator.width)),
+      scroll: list.scrollLeft
+    };
+  });
+}
+
+for (const motion of ['reduce', 'no-preference'] as const) {
+  test(`精修：窄屏程序化切层自动露出选中项且不抢焦点（${motion}）`, async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await fixture(page, motion);
+    await page.evaluate(() => window.__motionHud.setContext('floor', 'A', 0));
+    await page.locator('#btn-alarm').focus();
+    await page.evaluate(() => {
+      window.__polishFloor = document.querySelector<HTMLButtonElement>('#floor-buttons button[data-f="7"]')!;
+      window.__motionHud.setContext('floor', 'A', 7);
+    });
+    await expect.poll(async () => (await selectedFloorGeometry(page)).visible).toBe(true);
+    await expect.poll(async () => (await selectedFloorGeometry(page)).error).toBeLessThan(1);
+    await expect(page.locator('#btn-alarm')).toBeFocused();
+    expect(await page.evaluate(() => window.__polishFloor === document.querySelector('#floor-buttons button.active'))).toBe(true);
+    for (const floor of [0, 7, 0, 7]) await page.evaluate(floor => window.__motionHud.setContext('floor', 'A', floor), floor);
+    await expect.poll(async () => (await selectedFloorGeometry(page)).visible).toBe(true);
+    await expect.poll(async () => (await selectedFloorGeometry(page)).error).toBeLessThan(1);
+    await expect(page.locator('#btn-alarm')).toBeFocused();
+  });
+}
+
+test('精修：缩窄窗口和详情开关后选中楼层仍完整可见', async ({ page }) => {
+  await fixture(page, 'reduce');
+  await page.evaluate(() => window.__motionHud.setContext('floor', 'A', 7));
+  expect((await selectedFloorGeometry(page)).visible).toBe(true);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(async () => (await selectedFloorGeometry(page)).visible).toBe(true);
+  await showElevator(page);
+  await expect.poll(async () => (await selectedFloorGeometry(page)).visible).toBe(true);
+  await expect.poll(async () => (await selectedFloorGeometry(page)).error).toBeLessThan(1);
+  await page.evaluate(() => window.__motionHud.hideDetail());
+  await expect.poll(async () => (await selectedFloorGeometry(page)).visible).toBe(true);
+  await expect.poll(async () => (await selectedFloorGeometry(page)).error).toBeLessThan(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('精修：手动横滚不会被选中标记持续拉回', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await fixture(page, 'reduce');
+  await page.evaluate(() => window.__motionHud.setContext('floor', 'A', 7));
+  await expect.poll(async () => (await selectedFloorGeometry(page)).visible).toBe(true);
+  await page.locator('#floor-buttons').evaluate(el => { el.scrollLeft = 0; });
+  await page.waitForTimeout(250);
+  const geometry = await selectedFloorGeometry(page);
+  expect(geometry.scroll).toBe(0);
+  expect(geometry.visible).toBe(false);
+  expect(geometry.error).toBeLessThan(1);
+});
+
+test('精修：时间进度与初始值、端点、预设及键盘操作同步', async ({ page }) => {
+  await fixture(page, 'reduce');
+  const slider = page.locator('#time-slider');
+  const progress = () => slider.evaluate(el => Number.parseFloat(getComputedStyle(el).getPropertyValue('--time-progress')));
+  expect(await progress()).toBeCloseTo(10 / 24, 6);
+  for (const [text, hour] of [['00:00', 0], ['24:00', 24], ['12:00', 12]] as const) {
+    await page.evaluate(text => window.__motionHud.setClock(text), text);
+    await expect(slider).toHaveValue(String(hour));
+    await expect(slider).toHaveAttribute('aria-valuetext', text);
+    await expect(page.locator('#time-val')).toHaveText(text);
+    expect(await progress()).toBeCloseTo(hour / 24, 6);
+  }
+  await page.locator('#btn-night').click();
+  expect(await progress()).toBeCloseTo(21 / 24, 6);
+  await expect(page.locator('#btn-night')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#btn-day').click();
+  expect(await progress()).toBeCloseTo(10 / 24, 6);
+  await slider.press('Home');
+  await slider.press('ArrowRight');
+  await expect(slider).toHaveValue('0.1');
+  await expect(slider).toHaveAttribute('aria-valuetext', '00:06');
+  await expect(page.locator('#time-val')).toHaveText('00:06');
+  expect(await progress()).toBeCloseTo(.1 / 24, 6);
+  await expect(page.locator('#btn-day')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#btn-night')).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => window.__motionCalls)).toEqual(['time:21', 'time:10', 'time:0', 'time:0.1']);
+});
+
+test('精修：真实页面时间端点不被场景回调拉回起点', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.__twin?.engine));
+  const slider = page.locator('#time-slider');
+  for (const [key, value, text, progress] of [
+    ['End', '24', '24:00', 1], ['ArrowLeft', '23.9', '23:54', 23.9 / 24],
+    ['Home', '0', '00:00', 0]
+  ] as const) {
+    await slider.press(key);
+    await expect(slider).toHaveValue(value);
+    await expect(slider).toHaveAttribute('aria-valuetext', text);
+    await expect(page.locator('#time-val')).toHaveText(text);
+    expect(await slider.evaluate(el => Number.parseFloat(getComputedStyle(el).getPropertyValue('--time-progress')))).toBeCloseTo(progress, 6);
+    expect(await page.evaluate(() => window.__twin.engine!.hour)).toBeCloseTo(Number(value) % 24, 6);
+  }
+  await page.locator('#btn-day').click();
+  await expect(slider).toHaveValue('10');
+  await expect(page.locator('#time-val')).toHaveText('10:00');
+});
+
+test('精修：房间选择与档案摘要拥有统一可辨的键盘焦点', async ({ page }) => {
+  await fixture(page, 'reduce');
+  await page.evaluate(() => window.__motionHud.setContext('floor', 'A', 2));
+  await page.keyboard.press('Tab');
+  const outline = (selector: string) => page.locator(selector).evaluate(el => {
+    const style = getComputedStyle(el);
+    return { visible: el.matches(':focus-visible'), width: style.outlineWidth, style: style.outlineStyle, color: style.outlineColor };
+  });
+  await page.locator('#btn-view-reset').focus();
+  const expected = await outline('#btn-view-reset');
+  expect(expected.visible).toBe(true);
+  expect(expected.width).toBe('2px');
+  await page.locator('#room-select').focus();
+  expect(await outline('#room-select')).toEqual(expected);
+  await showElevator(page);
+  await page.locator('.d-meta-summary').focus();
+  expect(await outline('.d-meta-summary')).toEqual(expected);
+  const clippedOutline = await page.locator('.d-meta-summary').evaluate(el => {
+    const scroll = el.closest<HTMLElement>('.d-scroll')!;
+    const bounds = scroll.getBoundingClientRect(), summary = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const outset = Number.parseFloat(style.outlineOffset) + Number.parseFloat(style.outlineWidth);
+    const left = bounds.left + scroll.clientLeft;
+    return Math.max(left - (summary.left - outset), summary.right + outset - left - scroll.clientWidth, 0);
+  });
+  expect(clippedOutline).toBeLessThanOrEqual(1);
+  await page.locator('.d-meta-summary').press('Enter');
+  await expect(page.locator('.d-meta-details')).toHaveAttribute('open', '');
+  await expect(page.locator('.d-meta-summary')).toBeFocused();
 });
