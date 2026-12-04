@@ -1,8 +1,6 @@
-import { renderTerrain } from './terrain.js';
+import { createCoastalMap } from './map.js';
 
 const shell = document.querySelector('.app-shell');
-const map = document.querySelector('[data-testid="map-canvas"]');
-const mapScene = document.querySelector('.map-scene');
 const searchPanel = document.querySelector('[data-testid="search-panel"]');
 const searchInput = searchPanel.querySelector('input');
 const logDialog = document.querySelector('[data-testid="log-dialog"]');
@@ -21,17 +19,72 @@ function showToast(message) {
   toastTimer = window.setTimeout(() => { toast.hidden = true; }, 3000);
 }
 
-function updatePlaces() {
+function createScrollReveal() {
+  const targets = document.querySelectorAll('.tide-well, .field-window, .passport-column .passport-card, .large-passport, .place-detail-card, .place-detail-aside, .footprints-layout > div, .footprints-layout > aside, .collection');
+  const mobile = window.matchMedia('(max-width: 860px)').matches;
+  const observer = 'IntersectionObserver' in window && !reducedMotion.matches
+    ? new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        entry.target.classList.add('is-revealed');
+        observer.unobserve(entry.target);
+      });
+    }, { root: mobile ? null : document.querySelector('.sheet'), threshold: .12, rootMargin: '0px 0px -24px 0px' })
+    : null;
+
+  targets.forEach(target => {
+    target.classList.add('reveal-on-scroll');
+    if (!observer) target.classList.add('is-revealed');
+    else observer.observe(target);
+  });
+}
+
+function animateDistance(from, to) {
+  const totals = document.querySelectorAll('[data-total-distance]');
+  const format = value => Number(value.toFixed(1)).toString();
+  if (reducedMotion.matches) {
+    totals.forEach(element => { element.textContent = format(to); });
+    return;
+  }
+
+  const start = performance.now();
+  const duration = 720;
+  totals.forEach(element => element.setAttribute('data-counting', 'true'));
+  const tick = now => {
+    const progress = Math.min(1, (now - start) / duration);
+    const eased = 1 - (1 - progress) ** 4;
+    const value = from + (to - from) * eased;
+    totals.forEach(element => { element.textContent = format(value); });
+    if (progress < 1) requestAnimationFrame(tick);
+    else totals.forEach(element => element.removeAttribute('data-counting'));
+  };
+  requestAnimationFrame(tick);
+}
+
+function updatePlaces(animate = false) {
   const query = searchInput.value.trim().toLocaleLowerCase();
   let visible = 0;
+  const visibleCards = [];
   placeCards.forEach(card => {
     const matchesType = activeFilter === 'all' || card.dataset.placeType === activeFilter;
     const matchesQuery = !query || card.textContent.toLocaleLowerCase().includes(query);
     card.hidden = !(matchesType && matchesQuery);
-    if (!card.hidden) visible++;
+    if (!card.hidden) {
+      visible++;
+      visibleCards.push(card);
+    }
   });
   document.querySelector('.result-count').textContent = `${visible} 个地点`;
   document.querySelector('.place-empty').hidden = visible > 0;
+
+  placeCards.forEach(card => card.classList.remove('place-card-enter'));
+  if (animate && !reducedMotion.matches && visibleCards.length) {
+    void visibleCards[0].offsetWidth;
+    visibleCards.forEach((card, index) => {
+      card.style.setProperty('--stagger-delay', `${Math.min(index, 5) * 48}ms`);
+      card.classList.add('place-card-enter');
+    });
+  }
 }
 
 function setFilter(filter) {
@@ -41,7 +94,7 @@ function setFilter(filter) {
     chip.classList.toggle('active', active);
     chip.setAttribute('aria-pressed', String(active));
   });
-  updatePlaces();
+  updatePlaces(true);
 }
 
 function setView(viewName, scroll = true) {
@@ -59,13 +112,19 @@ function setView(viewName, scroll = true) {
   if (scroll) window.scrollTo({ top: 0, behavior: reducedMotion.matches ? 'instant' : 'smooth' });
 }
 
-function openLogDialog() {
+function openLogDialog(place) {
+  if (place) {
+    logForm.elements.namedItem('place').value = place.dataset.placeName;
+    logForm.elements.namedItem('distance').value = place.dataset.distance;
+    logForm.elements.namedItem('tide').value = place.dataset.tide;
+  }
   logDialog.showModal();
 }
 
 function closeLogDialog() {
   logDialog.close();
 }
+
 
 function toggleSearch() {
   const shouldOpen = searchPanel.hidden || shell.dataset.currentView !== 'explore';
@@ -84,71 +143,64 @@ function closeSearch(resetFilter = false) {
   else updatePlaces();
 }
 
-const mapState = { zoom: 1, x: 0, y: 0 };
-const canopy = document.querySelector('.canopy');
+const mapCamera = createCoastalMap(document.querySelector('.canopy'), reducedMotion);
+const currentPlace = { id: 'lighthouse-loop' };
+const placeCategories = { tidepool: '潮间潮池', beach: '海湾与湿地', trail: '海岸步道' };
+const placeTypeNames = { tidepool: '岩礁潮池', beach: '沙滩与海湾', trail: '海岸步道' };
+const placeAdvice = {
+  'white-sand': '建议在退潮前后观察潮池，穿防滑鞋并留在岩石步道上。',
+  'crescent-beach': '清晨光线柔和；注意潮线变化，避开湿滑礁石。',
+  saltmarsh: '这里是候鸟停歇地，请保持安静，不进入植被保护区。',
+  'lighthouse-loop': '沿步道完成回环；海风较强时留意临海崖缘。',
+  'shimen-bay': '玄武岩岸边较滑，建议从西侧缓坡靠岸。',
+  cliffwalk: '步道临近高地边缘，请留在标记路线内并留意阵风。',
+};
 
-function applyMapTransform() {
-  mapScene.style.transform = `translate(${mapState.x}px, ${mapState.y}px) scale(${mapState.zoom})`;
-  document.querySelector('[data-action="zoom-in"]').disabled = mapState.zoom >= 2.4;
-  document.querySelector('[data-action="zoom-out"]').disabled = mapState.zoom <= 1;
-  map.dataset.zoom = String(mapState.zoom);
-}
 
-function clampPan() {
-  const rect = canopy.getBoundingClientRect();
-  const maxOffset = Math.max(0, (mapState.zoom - 1) * rect.width * .55);
-  const maxOffsetY = Math.max(0, (mapState.zoom - 1) * rect.height * .55);
-  mapState.x = Math.max(-maxOffset, Math.min(maxOffset, mapState.x));
-  mapState.y = Math.max(-maxOffsetY, Math.min(maxOffsetY, mapState.y));
+function updateMapSelection(card, caption = '你的下一段海岸') {
+  const selection = document.querySelector('.map-selection');
+  currentPlace.id = card.dataset.placeId;
+  selection.dataset.placeId = currentPlace.id;
+  selection.querySelector('strong').textContent = card.dataset.placeName;
+  selection.querySelector('small').textContent = caption;
+  selection.querySelector('.selection-copy > span').textContent = `${card.dataset.distance} 公里 · ${card.querySelector('.place-description').textContent.trim()}`;
+  const iconHref = card.querySelector('.place-mark use')?.getAttribute('href');
+  if (iconHref) selection.querySelector('.map-selection-icon use').setAttribute('href', iconHref);
+  document.querySelectorAll('.map-marker').forEach(marker => {
+    marker.classList.toggle('selected', marker.dataset.mapPlace === currentPlace.id);
+  });
 }
-
-function changeZoom(delta) {
-  const next = Math.max(1, Math.min(2.4, Math.round((mapState.zoom + delta) * 10) / 10));
-  mapState.zoom = next;
-  if (next === 1) { mapState.x = 0; mapState.y = 0; }
-  clampPan();
-  applyMapTransform();
-}
-
-let dragState = null;
-canopy.addEventListener('pointerdown', event => {
-  if (mapState.zoom <= 1 || event.button !== 0) return;
-  if (event.target.closest('button, a, input, .map-controls, .map-selection')) return;
-  dragState = { startX: event.clientX, startY: event.clientY, originX: mapState.x, originY: mapState.y };
-  canopy.classList.add('is-dragging');
-  canopy.setPointerCapture(event.pointerId);
-});
-canopy.addEventListener('pointermove', event => {
-  if (!dragState) return;
-  mapState.x = dragState.originX + (event.clientX - dragState.startX);
-  mapState.y = dragState.originY + (event.clientY - dragState.startY);
-  clampPan();
-  applyMapTransform();
-});
-function endDrag(event) {
-  if (!dragState) return;
-  dragState = null;
-  canopy.classList.remove('is-dragging');
-  if (event?.pointerId !== undefined && canopy.hasPointerCapture?.(event.pointerId)) canopy.releasePointerCapture(event.pointerId);
-}
-canopy.addEventListener('pointerup', endDrag);
-canopy.addEventListener('pointercancel', endDrag);
-canopy.addEventListener('wheel', event => {
-  event.preventDefault();
-  changeZoom(event.deltaY < 0 ? .2 : -.2);
-}, { passive: false });
 
 function selectPlace(card) {
   placeCards.forEach(place => place.classList.toggle('selected', place === card));
-  const selection = document.querySelector('.map-selection');
-  const infoText = card.querySelector('.place-info > p')?.textContent ?? '';
-  const iconHref = card.querySelector('.place-mark use')?.getAttribute('href');
-  selection.querySelector('strong').textContent = card.dataset.placeName;
-  selection.querySelector('small').textContent = '你的下一段海岸';
-  selection.querySelector('div > div > span').textContent = `${card.dataset.distance} 公里 · ${infoText}`;
-  if (iconHref) selection.querySelector('.map-selection-icon use').setAttribute('href', iconHref);
-  window.scrollTo({ top: 0, behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+  updateMapSelection(card);
+  document.querySelector('[data-place-category]').textContent = placeCategories[card.dataset.placeType] ?? '海岸地点';
+  document.querySelector('[data-place-detail-title]').textContent = card.dataset.placeName;
+  document.querySelector('[data-place-detail-description]').textContent = card.querySelector('.place-description').textContent.trim();
+  document.querySelector('[data-place-distance]').textContent = card.dataset.distance;
+  document.querySelector('[data-place-tide]').textContent = card.dataset.tide;
+  document.querySelector('[data-place-type-label]').textContent = placeTypeNames[card.dataset.placeType] ?? '海岸地点';
+  document.querySelector('[data-place-advice]').textContent = placeAdvice[card.dataset.placeId] ?? '请根据现场海况选择安全的靠岸位置。';
+  setView('place');
 }
+
+function selectPlaceById(id) {
+  const card = placeCards.find(place => place.dataset.placeId === id);
+  if (card) selectPlace(card);
+}
+
+const terrainMap = document.querySelector('.terrain-map');
+terrainMap.addEventListener('click', event => {
+  const marker = event.target.closest?.('.map-marker');
+  if (marker) selectPlaceById(marker.dataset.mapPlace);
+});
+terrainMap.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const marker = event.target.closest?.('.map-marker');
+  if (!marker) return;
+  event.preventDefault();
+  selectPlaceById(marker.dataset.mapPlace);
+});
 
 function saveLog(event) {
   event.preventDefault();
@@ -164,8 +216,9 @@ function saveLog(event) {
   entry.querySelector('h3').textContent = place;
   entry.querySelector('p').textContent = `潮线记录 · ${distance} 公里${tideRaw ? ` · ${Number(tideRaw)} 米` : ''} · 刚刚`;
   document.querySelector('[data-testid="log-list"]').prepend(entry);
+  const previousDistance = totalDistance;
   totalDistance = Math.round((totalDistance + distance) * 10) / 10;
-  document.querySelectorAll('[data-total-distance]').forEach(element => { element.textContent = String(totalDistance); });
+  animateDistance(previousDistance, totalDistance);
   closeLogDialog();
   logForm.reset();
   setView('footprints');
@@ -184,39 +237,41 @@ async function share() {
 document.querySelectorAll('[data-filter]').forEach(button => {
   button.addEventListener('click', () => setFilter(button.dataset.filter));
 });
-searchInput.addEventListener('input', updatePlaces);
+searchInput.addEventListener('input', () => updatePlaces(true));
 searchInput.addEventListener('keydown', event => {
   if (event.key === 'Escape') closeSearch();
 });
 document.querySelectorAll('[data-view-target]').forEach(button => {
   button.addEventListener('click', () => setView(button.dataset.viewTarget));
 });
-placeCards.forEach(card => card.querySelector('.row-arrow').addEventListener('click', () => selectPlace(card)));
+placeCards.forEach(card => card.addEventListener('click', () => selectPlace(card)));
 
 document.querySelectorAll('[data-action]').forEach(button => {
   button.addEventListener('click', () => {
     switch (button.dataset.action) {
-      case 'zoom-in': changeZoom(.2); break;
-      case 'zoom-out': changeZoom(-.2); break;
-      case 'reset-map':
-        mapState.zoom = 1; mapState.x = 0; mapState.y = 0;
-        applyMapTransform();
+      case 'zoom-in': mapCamera.zoomBy(.2); break;
+      case 'zoom-out': mapCamera.zoomBy(-.2); break;
+      case 'reset-map': mapCamera.reset(); break;
+      case 'locate': {
+        mapCamera.reset();
+        const lighthouse = placeCards.find(card => card.dataset.placeId === 'lighthouse-loop');
+        if (lighthouse) updateMapSelection(lighthouse, '演示位置 · 非实时定位');
+        showToast('已回到演示位置：灯塔回环步道');
         break;
-      case 'locate':
-        mapState.zoom = 1; mapState.x = 0; mapState.y = 0;
-        applyMapTransform();
-        document.querySelector('.map-selection strong').textContent = '南岬灯塔';
-        document.querySelector('.map-selection small').textContent = '演示位置 · 非实时定位';
-        document.querySelector('.map-selection div > span').textContent = '7.2 公里 · 海岸回环步道';
-        document.querySelector('.map-selection use').setAttribute('href', '#i-lighthouse');
-        showToast('已回到演示位置：南岬灯塔');
-        break;
+      }
       case 'toggle-search': toggleSearch(); break;
       case 'close-search': closeSearch(); break;
       case 'clear-search': closeSearch(true); break;
       case 'open-log': openLogDialog(); break;
       case 'close-log': closeLogDialog(); break;
       case 'open-passport': setView('passport'); break;
+      case 'open-selected-place': selectPlaceById(button.dataset.placeId); break;
+      case 'back-to-explore': setView('explore'); break;
+      case 'record-selected-place': {
+        const place = placeCards.find(card => card.dataset.placeId === currentPlace.id);
+        if (place) openLogDialog(place);
+        break;
+      }
       case 'share': share(); break;
       default: break;
     }
@@ -229,6 +284,5 @@ logDialog.addEventListener('click', event => {
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeLogDialog();
 });
 
-updatePlaces();
-changeZoom(0);
-renderTerrain(document.querySelector('.terrain-texture'));
+updatePlaces(true);
+createScrollReveal();
