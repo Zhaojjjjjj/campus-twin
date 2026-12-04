@@ -8,10 +8,9 @@ test.describe('Tidewalk 海岸探索 demo', () => {
   test('首屏展示地图、潮汐和护照记录', async ({ page }) => {
     await expect(page).toHaveTitle(/Tidewalk/);
     await expect(page.locator('[data-testid="map-canvas"]')).toBeVisible();
-    await expect(page.locator('.map-kicker')).toContainText('COASTAL FIELD NOTES');
+    await expect(page.locator('.map-headline')).toContainText('南岬海岸');
     await expect(page.locator('.floating-nav')).toBeVisible();
-    await expect(page.locator('[data-testid="passport-card"]')).toHaveCSS('background-image', /linear-gradient/);
-    await expect(page.getByRole('heading', { name: '潮间' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '南岬海岸', exact: true })).toBeVisible();
     await expect(page.getByText('下一次满潮')).toBeVisible();
     await expect(page.getByRole('heading', { name: '探索护照', exact: true })).toBeVisible();
     await expect(page.locator('.place-card')).toHaveCount(6);
@@ -396,5 +395,224 @@ test.describe('Tidewalk 海岸探索 demo', () => {
     await expect(page.locator('.canopy')).not.toHaveClass(/is-dragging/);
     expect(errors).toEqual([]);
     await session.detach();
+  });
+});
+
+test.describe('Tidewalk 细节精修', () => {
+  test.beforeEach(async ({ page }) => { await page.goto('/tidewalk/'); });
+
+  test('打开详情到达标题，返回恢复列表阅读位置与焦点', async ({ page }) => {
+    for (const width of [1440, 375]) {
+      await page.setViewportSize({ width, height: width === 1440 ? 960 : 812 });
+      await page.reload();
+      const card = page.locator('.place-card[data-place-id="cliffwalk"]');
+      await card.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(() => ({ page: scrollY, sheet: document.querySelector('.sheet')!.scrollTop }));
+      await card.click();
+      await expect(page.locator('[data-place-detail-title]')).toBeInViewport();
+      await expect(page.locator('[data-place-detail-title]')).toBeFocused();
+      await expect(page.getByRole('button', { name: '探索', exact: true })).toHaveAttribute('aria-current', 'page');
+      await page.getByRole('button', { name: '返回附近地点' }).click();
+      await expect(card).toBeFocused();
+      await expect.poll(() => page.evaluate(saved => Math.abs(scrollY - saved.page) + Math.abs(document.querySelector('.sheet')!.scrollTop - saved.sheet), before)).toBeLessThan(3);
+    }
+  });
+
+  test('选择地点时图标、文字与地图选中状态一致', async ({ page }) => {
+    await page.getByRole('button', { name: '打开白沙湾潮池详情', exact: true }).click();
+    await expect(page.locator('.map-selection-icon use')).toHaveAttribute('href', '#i-shell');
+    await expect(page.locator('[data-place-detail-description]')).toContainText('低潮可达 · 南岬东侧');
+    await expect(page.locator('[data-map-place="white-sand"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: '返回附近地点' }).click();
+    await page.getByRole('button', { name: '打开月牙沙滩详情', exact: true }).click();
+    await expect(page.locator('.map-selection-icon use')).toHaveAttribute('href', '#i-waves');
+  });
+
+  test('保存记录刷新后仍存在，护照与里程印记同步更新', async ({ page }) => {
+    await page.getByRole('button', { name: '记录足迹', exact: true }).click();
+    await page.getByLabel('地点名称').fill('海风与日落 <海岸>');
+    await page.getByLabel('步行距离').fill('6.8');
+    await page.getByLabel('今日潮线').fill('0');
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await page.reload();
+    await page.getByRole('button', { name: '我的足迹', exact: true }).click();
+    await expect(page.locator('.log-entry').first()).toContainText('海风与日落 <海岸>');
+    await expect(page.locator('.log-entry').first()).toContainText('0 米');
+    await expect(page.locator('[data-testid="distance-total"]')).toHaveText('192.8');
+    await page.getByRole('button', { name: '护照', exact: true }).click();
+    await expect(page.locator('.badge').last()).toContainText('192.8 公里');
+  });
+
+  test('空白地点名称给出可读的就地校验反馈', async ({ page }) => {
+    await page.getByRole('button', { name: '记录足迹', exact: true }).click();
+    await page.getByLabel('地点名称').fill('   ');
+    await page.getByLabel('步行距离').fill('2.5');
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await expect(page.locator('.form-error')).toContainText('请输入地点名称');
+    await expect(page.getByLabel('地点名称')).toBeFocused();
+    await page.getByLabel('地点名称').fill('潮间小路');
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await expect(page.locator('.log-entry').first()).toContainText('潮间小路');
+  });
+
+  test('浏览器禁用存储时仍可记录，并说明仅保留在本页', async ({ page }) => {
+    await page.addInitScript(() => { Storage.prototype.setItem = () => { throw new DOMException('Unavailable', 'SecurityError'); }; });
+    await page.reload();
+    await page.getByRole('button', { name: '记录足迹', exact: true }).click();
+    await page.getByLabel('地点名称').fill('暂存的海岸');
+    await page.getByLabel('步行距离').fill('1.2');
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await expect(page.locator('.log-entry').first()).toContainText('暂存的海岸');
+    await expect(page.locator('.toast')).toContainText('仅保留在本页');
+  });
+
+  test('累计动画遇到减少动态效果设置立即落到准确总数', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.reload();
+    await page.getByRole('button', { name: '记录足迹', exact: true }).click();
+    await page.getByLabel('地点名称').fill('慢行海岸');
+    await page.getByLabel('步行距离').fill('6.8');
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await expect(page.locator('[data-testid="distance-total"]')).toHaveAttribute('data-counting', 'true');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.locator('[data-testid="distance-total"]')).not.toHaveAttribute('data-counting', 'true', { timeout: 250 });
+    await expect(page.locator('[data-testid="distance-total"]')).toHaveText('192.8');
+  });
+
+  test('地图可用键盘平移缩放，离屏地点聚焦后回到可见区域', async ({ page }) => {
+    const canopy = page.locator('.canopy');
+    await canopy.focus();
+    await expect(canopy).toBeFocused();
+    const initial = await page.locator('.map-scene').evaluate(e => getComputedStyle(e).transform);
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(() => page.locator('.map-scene').evaluate(e => getComputedStyle(e).transform)).not.toBe(initial);
+    await page.keyboard.press('+');
+    await expect(page.locator('.terrain-map')).toHaveAttribute('data-zoom', '1.2');
+    for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowLeft');
+    const marker = page.locator('[data-map-place="cliffwalk"]');
+    await marker.focus();
+    await expect.poll(() => marker.locator('.marker-ring').evaluate(element => {
+      const r = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(hit?.closest('[data-map-place="cliffwalk"]'));
+    })).toBe(true);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-place-detail-title]')).toBeFocused();
+  });
+
+  test('手机关键操作至少 44 像素，正文清楚且无横向溢出', async ({ page }) => {
+    for (const width of [320, 375, 600]) {
+      await page.setViewportSize({ width, height: 812 });
+      await page.reload();
+      const metrics = await page.evaluate(() => ({
+        overflow: document.documentElement.scrollWidth > innerWidth,
+        actions: [...document.querySelectorAll('.map-controls button, .nav-item, .nav-search, .search-button, .icon-button, .blue-action, .filter-chip')].map(e => { const r = e.getBoundingClientRect(); return { name: e.getAttribute('aria-label') || e.textContent, w: r.width, h: r.height }; }),
+        description: parseFloat(getComputedStyle(document.querySelector('.place-description')!).fontSize),
+        title: parseFloat(getComputedStyle(document.querySelector('.place-info h3')!).fontSize),
+      }));
+      expect(metrics.overflow).toBe(false);
+      for (const action of metrics.actions) { expect(action.w, action.name ?? '').toBeGreaterThanOrEqual(44); expect(action.h, action.name ?? '').toBeGreaterThanOrEqual(44); }
+      expect(metrics.description).toBeGreaterThanOrEqual(12);
+      expect(metrics.title).toBeGreaterThanOrEqual(16);
+    }
+  });
+});
+
+test.describe('Tidewalk 响应式边界', () => {
+  test('窄手机与窄桌面默认六个地点的点击区域均未遮挡', async ({ page }) => {
+    for (const width of [320, 375, 600, 860, 861, 1024]) {
+      await page.setViewportSize({ width, height: width >= 861 ? 900 : 812 });
+      await page.goto('/tidewalk/');
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+      await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('.map-marker')].filter(marker => {
+        const r = marker.querySelector('.marker-ring')!.getBoundingClientRect();
+        return [[0, 0], [18, 0], [-18, 0], [0, 18], [0, -18]].some(([x, y]) =>
+          document.elementFromPoint(r.left + r.width / 2 + x, r.top + r.height / 2 + y)?.closest('.map-marker') !== marker);
+      }).map(marker => marker.getAttribute('data-map-place')))).toEqual([]);
+    }
+  });
+
+  test('手机内容列铺满日志可用宽度，护照指标不会被裁切', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/tidewalk/');
+    const widths = await page.evaluate(() => {
+      const available = document.querySelector('.explore-view')!.clientWidth;
+      return [...document.querySelectorAll('.conditions-column, .nearby-column, .passport-column')].map(e => Math.abs(available - e.clientWidth));
+    });
+    widths.forEach(difference => expect(difference).toBeLessThan(2));
+  });
+
+  test('手机横屏仍留出日志入口，避免整个屏幕只能拖地图', async ({ page }) => {
+    await page.setViewportSize({ width: 812, height: 375 });
+    await page.goto('/tidewalk/');
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    const journalTop = await page.locator('.sheet').evaluate(e => e.getBoundingClientRect().top);
+    expect(journalTop).toBeLessThan(375);
+    await page.getByRole('button', { name: '记录足迹', exact: true }).click();
+    await expect(page.getByLabel('地点名称')).toBeFocused();
+  });
+});
+
+test.describe('Tidewalk 状态边界', () => {
+  test('恢复本地记录时忽略不符合表单精度的数据', async ({ page }) => {
+    await page.addInitScript(() => {
+      const base = { place: '潮汐海岸', date: '2026-09-10T09:00:00.000Z', tide: 0 };
+      localStorage.setItem('tidewalk:logs:v1', JSON.stringify({ version: 1, records: [
+        { ...base, id: 'valid', distance: 2.4 },
+        { ...base, id: 'fraction-a', distance: .14 },
+        { ...base, id: 'fraction-b', distance: .14 },
+      ] }));
+    });
+    await page.goto('/tidewalk/');
+    await page.getByRole('button', { name: '我的足迹', exact: true }).click();
+    await expect(page.locator('[data-user-log]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="distance-total"]')).toHaveText('188.4');
+  });
+
+  test('从护照页打开地图地点，返回时焦点回到本次标记', async ({ page }) => {
+    await page.goto('/tidewalk/');
+    await page.getByRole('button', { name: '护照', exact: true }).click();
+    const marker = page.locator('[data-map-place="white-sand"]');
+    await marker.locator('.marker-ring').click();
+    await expect(page.locator('[data-place-detail-title]')).toHaveText('白沙湾潮池');
+    await page.getByRole('button', { name: '返回附近地点' }).click();
+    await expect(marker).toBeFocused();
+  });
+});
+
+test.describe('Tidewalk 连续操作', () => {
+  test('地图拖到边界后反向移动立即响应', async ({ page }) => {
+    await page.goto('/tidewalk/');
+    const scene = page.locator('.map-scene');
+    await page.mouse.move(240, 420);
+    await page.mouse.down();
+    await page.mouse.move(1300, 420, { steps: 4 });
+    const edge = await scene.evaluate(e => new DOMMatrixReadOnly(getComputedStyle(e).transform).e);
+    await page.mouse.move(1280, 420);
+    await expect.poll(() => scene.evaluate(e => new DOMMatrixReadOnly(getComputedStyle(e).transform).e)).toBeLessThan(edge - 10);
+    await page.mouse.up();
+  });
+
+  test('连续保存时累计动画与刷新后的里程准确一致', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto('/tidewalk/');
+    await page.getByRole('button', { name: '记录足迹', exact: true }).click();
+    await page.getByLabel('地点名称').fill('连走两段海岸');
+    await page.getByLabel('步行距离').fill('1.1');
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await expect(page.locator('[data-testid="distance-total"]')).toHaveAttribute('data-counting', 'true');
+    await page.evaluate(() => {
+      document.querySelector<HTMLButtonElement>('[data-action="open-log"]')!.click();
+      const form = document.querySelector<HTMLFormElement>('[data-log-form]')!;
+      (form.elements.namedItem('place') as HTMLInputElement).value = '第二段海岸';
+      (form.elements.namedItem('distance') as HTMLInputElement).value = '2.2';
+      form.requestSubmit();
+    });
+    await expect(page.locator('[data-testid="distance-total"]')).toHaveText('189.3');
+    await expect(page.locator('[data-total-places]').first()).toHaveText('30');
+    await expect(page.locator('[data-total-days]').first()).toHaveText('18');
+    await page.reload();
+    await expect(page.locator('[data-total-distance]').first()).toHaveText('189.3');
+    await expect(page.locator('[data-user-log]')).toHaveCount(2);
   });
 });

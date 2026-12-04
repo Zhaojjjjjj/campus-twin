@@ -4,25 +4,32 @@ import type { BuildingCfg } from '../config/campus';
 import type { InteriorPlan, PlannedRoom } from './interior-plan';
 import { GeoMerger, MAT, m4, makeShaftDoor } from './props';
 import { makeLabel } from './labels';
-import { surfaceMaterial } from './surfaces';
+import { furnishingMaterial, interiorFinish, type InteriorFinish } from './interior-materials';
 
 export interface InteriorDoor { id: string; title: string; roomId?: string; x: number; z: number; ry: number; width: number }
 export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   const group = new THREE.Group(); group.name = 'floor-architecture';
-  const fixed = new GeoMerger(), walls = new GeoMerger();
+  const fixed = new GeoMerger(), walls = new GeoMerger(), cutWalls = new GeoMerger();
   const top = 0.3, wallH = b.floorH - 0.55;
   const inX = b.w / 2 - 0.3, inZ = b.d / 2 - 0.3, coreX = plan.coreX;
   const palette = plan.palette;
   const materials: Record<string, THREE.Material> = {
-    wall: new THREE.MeshStandardMaterial({ color: palette.wall, roughness: 0.92 }),
-    stone: MAT.slabSide, trim: MAT.mullion, timber: new THREE.MeshStandardMaterial({ color: palette.timber, roughness: 0.8 }),
-    accent: new THREE.MeshStandardMaterial({ color: palette.accent, roughness: 0.8 }),
+    wall: furnishingMaterial('plaster', palette.wall),
+    stone: MAT.slabSide, trim: new THREE.MeshStandardMaterial({ color: 0x51605b, roughness: .4, metalness: .55 }), timber: furnishingMaterial('oak', palette.timber),
+    accent: new THREE.MeshStandardMaterial({ color: palette.accent, roughness: 0.7 }),
     white: MAT.white, metal: MAT.metal, plant: MAT.plant,
-    glass: new THREE.MeshPhysicalMaterial({ color: 0xb6cbc5, transparent: true, opacity: 0.16, roughness: 0.28, metalness: 0.05, depthWrite: false, side: THREE.DoubleSide })
+    glass: new THREE.MeshPhysicalMaterial({ color: 0xa8bfb5, transparent: true, opacity: 0.23, roughness: 0.12, metalness: 0, envMapIntensity: 1.1, depthWrite: false, side: THREE.DoubleSide })
   };
   const cube = new THREE.BoxGeometry(1, 1, 1);
-  const block = (merger: GeoMerger, key: string, x: number, y: number, z: number, w: number, h: number, d: number) => merger.add(cube, m4(x, y, z, 0, w, h, d), key);
-  const floorMaterial = surfaceMaterial(b.kind === 'datacenter' ? 'technical' : 'interior', b.w - 0.7, b.d - 0.7);
+  const block = (merger: GeoMerger, key: string, x: number, y: number, z: number, w: number, h: number, d: number, preserveHeight = false) => {
+    merger.add(cube, m4(x, y, z, 0, w, h, d), key);
+    if (merger !== walls) return;
+    const internal = Math.abs(x) < inX - .2 && Math.abs(z) < inZ - .2;
+    const keep = preserveHeight || z < -inZ + .15 || x > coreX + .12 || (internal && (key === 'glass' || key === 'trim'));
+    const cap = top + (keep ? wallH : 1.05), lower = y - h / 2, upper = Math.min(y + h / 2, cap);
+    if (upper > lower + .001) cutWalls.add(cube, m4(x, (lower + upper) / 2, z, 0, w, upper - lower, d), key);
+  };
+  const floorMaterial = interiorFinish('limestone', b.w - 0.7, b.d - 0.7, 0xd8d3c6);
   const finish = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.7, 0.02, b.d - 0.7), floorMaterial);
   finish.name = 'floor-finish'; finish.position.y = top - 0.01; finish.receiveShadow = true; group.add(finish);
   const slab = new THREE.Mesh(new THREE.BoxGeometry(b.w, 0.25, b.d), MAT.slab);
@@ -38,18 +45,24 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   block(walls, 'glass', inX, top + glassH / 2, 0, 0.025, glassH, b.d - 0.6);
   for (let x = -inX; x <= inX + 0.01; x += (inX * 2) / Math.round(inX * 2 / 2.1)) for (const z of [-inZ, inZ]) block(walls, 'trim', x, top + glassH / 2, z, 0.045, glassH, 0.06);
   for (let z = -inZ; z <= inZ + 0.01; z += (inZ * 2) / Math.round(inZ * 2 / 2.1)) for (const x of [-inX, inX]) block(walls, 'trim', x, top + glassH / 2, z, 0.06, glassH, 0.045);
+  for (const y of [top + .10, top + 1.12, top + wallH - .025]) {
+    for (const z of [-inZ, inZ]) block(walls, 'trim', 0, y, z, b.w - .6, .035, .055);
+    for (const x of [-inX, inX]) block(walls, 'trim', x, y, 0, .055, .035, b.d - .6);
+  }
 
   const doors: InteriorDoor[] = [];
   const seen = new Set<string>();
-  function wall(x0: number, z0: number, x1: number, z1: number, glass = false) {
+  function wall(x0: number, z0: number, x1: number, z1: number, glass = false, preserveHeight = false) {
     const w = Math.abs(x1 - x0), d = Math.abs(z1 - z0), length = Math.max(w, d);
     if (length < 0.05) return;
     const key = [x0, z0, x1, z1, Number(glass)].map(n => n.toFixed(3)).join(':'); if (seen.has(key)) return; seen.add(key);
     const x = (x0 + x1) / 2, z = (z0 + z1) / 2;
-    block(walls, 'wall', x, top + (glass ? 0.38 : wallH) / 2, z, Math.max(0.12, w), glass ? 0.38 : wallH, Math.max(0.12, d));
+    block(walls, 'wall', x, top + (glass ? 0.38 : wallH) / 2, z, Math.max(0.12, w), glass ? 0.38 : wallH, Math.max(0.12, d), preserveHeight);
     if (glass) {
       block(walls, 'glass', x, top + 0.38 + (wallH - 0.38) / 2, z, Math.max(0.025, w), wallH - 0.38, Math.max(0.025, d));
       for (let offset = 0; offset <= length; offset += 1.4) block(walls, 'trim', w > d ? x0 + offset : x, top + wallH / 2, w > d ? z : z0 + offset, 0.035, wallH, 0.035);
+      block(walls, 'trim', x, top + wallH - .02, z, Math.max(.04, w), .04, Math.max(.04, d), true);
+      block(walls, 'trim', x, top + .40, z, Math.max(.04, w), .035, Math.max(.04, d), true);
     }
     // 踢脚与收口留在完成面，剖切时不把这些细节缩扁。
     block(fixed, 'timber', x, top + 0.055, z, Math.max(0.14, w), 0.11, Math.max(0.14, d));
@@ -58,11 +71,11 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   const left = -inX + 0.32, bottom = -inZ + 0.32, far = inZ - 0.32;
   plan.rooms.forEach((r, i) => {
     const w = r.x1 - r.x0, d = r.z1 - r.z0;
-    const technical = ['lab','workshop','rack','utility'].includes(r.kind);
-    const carpet = ['work','meeting','seminar','executive','library','noc'].includes(r.kind);
-    const zoneMat = surfaceMaterial(technical ? 'technical' : 'interior', w, d).clone();
-    if (carpet) zoneMat.color.setHex(palette.floor);
-    if (technical) zoneMat.color.setHex(0xe7ede6);
+    const kind: InteriorFinish = r.kind === 'rack' ? 'raised' : ['lab','workshop','utility'].includes(r.kind) ? 'epoxy'
+      : ['work','meeting','seminar','executive','library','noc','training','auditorium'].includes(r.kind) ? 'carpet' : 'oak';
+    const tint = kind === 'carpet' ? new THREE.Color(palette.fabric).lerp(new THREE.Color(0x89918d), .35).getHex()
+      : kind === 'raised' ? 0xa9b5b2 : kind === 'epoxy' ? 0xc3ccc4 : 0xd1b38b;
+    const zoneMat = interiorFinish(kind, w, d, tint);
     const zone = new THREE.Mesh(new THREE.BoxGeometry(w, 0.018, d), zoneMat);
     zone.name = `room-floor-${r.id}`; zone.position.set((r.x0 + r.x1) / 2, top + 0.01, (r.z0 + r.z1) / 2); zone.receiveShadow = true; group.add(zone);
     const transparent = ['work','studio','meeting','seminar','noc'].includes(r.kind);
@@ -76,9 +89,15 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
       if (side === r.door.side) {
         if (side === 'north' || side === 'south') { wall(x0,z0,r.door.x-gap,z1,transparent); wall(r.door.x+gap,z0,x1,z1,transparent); }
         else { wall(x0,z0,x1,r.door.z-gap,transparent); wall(x0,r.door.z+gap,x1,z1,transparent); }
-      } else wall(x0,z0,x1,z1);
+      } else wall(x0,z0,x1,z1,false,side === 'east' || side === 'north');
     }
     doors.push({ id: `DR${i + 1}`, title: `${r.title}·门`, roomId: r.id, x: r.door.x, z: r.door.z, ry: doorAngle[r.door.side], width: r.door.width });
+    if (wallH > 2.15) {
+      const horizontal = r.door.side === 'north' || r.door.side === 'south';
+      block(walls, transparent ? 'glass' : 'wall', r.door.x, top + 2.1 + (wallH - 2.1) / 2, r.door.z,
+        horizontal ? r.door.width + .12 : .08, wallH - 2.1, horizontal ? .08 : r.door.width + .12,
+        r.door.side === 'east' || r.door.side === 'north');
+    }
     block(fixed, 'metal', r.door.x, top + 0.023, r.door.z, ['north','south'].includes(r.door.side) ? r.door.width + 0.12 : 0.18, 0.025, ['north','south'].includes(r.door.side) ? 0.18 : r.door.width + 0.12);
     const label = makeLabel(r.title, { height: 0.72, fontPx: 36, bold: false, bg: 'rgba(249,248,240,0.94)' });
     label.name = `room-label-${r.id}`;
@@ -138,12 +157,21 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
     block(fixed,'accent',x0-0.02,top+2.36,z,0.04,0.15,0.62);
   }
   for (const mesh of fixed.build(k=>materials[k]??MAT.white)) { mesh.name=mesh.name==='trim'?'floor-edge-trim':`interior-fixed-${mesh.name}`;mesh.castShadow=true;mesh.receiveShadow=true;group.add(mesh); }
-  const cutaway: THREE.Mesh[]=[];
-  for (const mesh of walls.build(k=>materials[k]??MAT.wall)) {mesh.name=`interior-wall-${mesh.name}`;mesh.castShadow=mesh.material!==materials.glass;mesh.receiveShadow=true;group.add(mesh);cutaway.push(mesh);}
+  const fullHeight: THREE.Mesh[] = [], cutaway: THREE.Mesh[] = [];
+  for (const [batch, list, profile] of [[walls, fullHeight, 'full'], [cutWalls, cutaway, 'cut']] as const) {
+    for (const mesh of batch.build(k => materials[k] ?? MAT.wall)) {
+      mesh.name = `interior-wall-${profile}-${mesh.name}`;
+      mesh.castShadow = mesh.material !== materials.glass;
+      mesh.receiveShadow = true;
+      mesh.visible = profile === 'full';
+      group.add(mesh); list.push(mesh);
+    }
+  }
+  group.userData.cutawayPolicy = 'foreground-clipped-rear-full-height';
   const ceiling=new THREE.Mesh(new THREE.BoxGeometry(b.w-0.7,0.04,b.d-0.7),MAT.ceiling);ceiling.position.y=b.floorH-0.27;group.add(ceiling);
   return {group,doors,shaftDoors,shaftStops,setCutaway(on:boolean){
-    ceiling.visible=!on;
-    const scale=on?Math.min(0.4,1.15/wallH):1;
-    for(const mesh of cutaway){mesh.scale.y=scale;mesh.position.y=top*(1-scale);}
+    ceiling.visible = !on;
+    fullHeight.forEach(mesh => { mesh.visible = !on; });
+    cutaway.forEach(mesh => { mesh.visible = on; });
   }};
 }

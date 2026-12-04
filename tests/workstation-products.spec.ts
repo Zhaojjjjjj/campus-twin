@@ -3,13 +3,15 @@ import * as THREE from 'three';
 import { CAMPUS } from '../src/config/campus';
 import { buildFloor, type FloorBuild } from '../src/world/floor';
 
-// Geometry tests run in Node; only the unrelated room-label/floor textures need a canvas.
+// Geometry tests run in Node; Canvas2D calls retain pixel buffers but do not render or upload textures.
 const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
 test.beforeAll(() => {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
     createElement: (tag: string) => {
       if (tag !== 'canvas') throw new Error(`Unexpected DOM dependency: ${tag}`);
       const context = { measureText: (text: string) => ({ width: text.length * 20 }),
+        createImageData: (width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+        putImageData() {}, createLinearGradient: () => ({ addColorStop() {} }),
         fillRect() {}, strokeRect() {}, beginPath() {}, roundRect() {}, fill() {}, stroke() {}, fillText() {} };
       return { width: 1, height: 1, getContext: () => context };
     }

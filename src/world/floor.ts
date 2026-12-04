@@ -8,6 +8,8 @@ import { MAT, GeoMerger, makeDoor, makeFireExtinguisher, makeHydrant, makeAlarmP
 import { createInteriorPlan, type PlannedRoom } from './interior-plan';
 import { buildInteriorArchitecture } from './interior-architecture';
 import { furnishRoom, type FurniturePlacement } from './interior-furniture';
+import { furnishingMaterial, monitorMaterial } from './interior-materials';
+import { buildContactShadows, buildInteriorServices } from './interior-details';
 
 export interface InstPick { mesh: THREE.Object3D; resolve: (i: number) => string }
 export interface FloorBuild {
@@ -224,6 +226,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   for(const mesh of decor.build(key=>decorMaterials.get(key)!)){mesh.name='interior-furniture-batch';mesh.castShadow=true;mesh.receiveShadow=true;furniture.add(mesh);}
   furniture.userData.detailKinds=[...detailKinds];interior.add(furniture);
   group.userData.furniturePlacements=placements;
+  interior.add(buildContactShadows(placements), buildInteriorServices(b, plan));
   for(const corridor of plan.corridors){
     const length=corridor.x1-corridor.x0,depth=corridor.z1-corridor.z0;
     const n=Math.max(1,Math.round(Math.max(length,depth)/4));
@@ -251,14 +254,14 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
       // InstancedMesh does not invalidate its cached culling/raycast bounds when an instance moves.
       if (recalculateBounds) { mesh.computeBoundingBox(); mesh.computeBoundingSphere(); }
     }
-    screenMesh.setColorAt(i,color.setHex(d.occupied?0x8baeb8:0x263b40));if(screenMesh.instanceColor)screenMesh.instanceColor.needsUpdate=true;
+    screenMesh.setColorAt(i,color.setHex(d.occupied?0xffffff:0x718078));if(screenMesh.instanceColor)screenMesh.instanceColor.needsUpdate=true;
   }
   if(desks.length){
-    const tableMat=new THREE.MeshStandardMaterial({color:plan.palette.timber,roughness:.74,metalness:.03});
+    const tableMat=furnishingMaterial('oak',plan.palette.timber);
     const deskMesh=meshInstances(deskGeo,tableMat,desks,TOP);deskMesh.name='interior-workstations';
     const deskUnderframe=meshInstances(deskFrameGeo,MAT.metal,desks,TOP);deskUnderframe.name='interior-workstation-underframes';
     const deskHardware=meshInstances(deskHardwareGeo,MAT.dark,desks,TOP);deskHardware.name='interior-workstation-cable-trays-grommets-feet';
-    const upholstery=new THREE.MeshStandardMaterial({color:plan.palette.fabric,roughness:.93});
+    const upholstery=furnishingMaterial('fabric',plan.palette.fabric);
     const backMeshMaterial=new THREE.MeshStandardMaterial({color:new THREE.Color(plan.palette.fabric).multiplyScalar(.72),roughness:.96,side:THREE.DoubleSide});
     for (const [name, geometry, material] of [
       ['frame',chairGeo.frame,MAT.metal],['hardware',chairGeo.hardware,MAT.dark],
@@ -269,7 +272,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     }
     meshInstances(monitorGeo,MAT.dark,desks,TOP).name='interior-workstation-monitor-input-shells';
     meshInstances(monitorMetalGeo,MAT.metal,desks,TOP).name='interior-workstation-monitor-stands-keys';
-    screenMesh=meshInstances(screenGeo,screenMaterial,desks,TOP);screenMesh.name='interior-workstation-screens';screenMesh.castShadow=false;
+    screenMesh=meshInstances(screenGeo,monitorMaterial(),desks,TOP);screenMesh.name='interior-workstation-screens';screenMesh.castShadow=false;
     // Populate all chair transforms before calculating bounds once, avoiding a quadratic build.
     desks.forEach((_d,i)=>refreshDesk(i,false));
     for(const mesh of chairMeshes){mesh.computeBoundingBox();mesh.computeBoundingSphere();}
@@ -311,15 +314,26 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   }
   register('exitSign','EX-3',`${fid}F-电梯厅疏散指示`,makeExitSign(new THREE.Vector3(plan.coreX+1.5,ceilY-2.45,.3)),undefined,{电池续航:'90min（示例）'});
   register('cctv','CC-3',`${fid}F-电梯厅摄像头`,makeCCTV(new THREE.Vector3(plan.coreX+1.2,Math.max(0,ceilY-3.15),.6),0));
-  const pools=lightData.filter((_p,i)=>i%Math.max(1,Math.floor(lightData.length/3))===0).slice(0,3).map(p=>{const light=new THREE.PointLight(0xffead0,0,9,2);light.position.set(p.x,ceilY-.4,p.z);interior.add(light);return light;});
+  let active = false;
+  const lightOn = lightData.map(() => true);
+  const pools = [-.30, 0, .30].map((fraction, zone) => {
+    const light = new THREE.PointLight(0xffecd6, 0, Math.max(b.w, b.d) * .72, 2);
+    light.name = 'interior-light-pool';
+    light.position.set(b.w * fraction, Math.max(2.5, ceilY - .55), zone === 1 ? b.d * .15 : -b.d * .1);
+    interior.add(light); return light;
+  });
+  const updateLightPools = () => {
+    const ratio = lightOn.filter(Boolean).length / Math.max(1, lightOn.length);
+    pools.forEach(light => { light.intensity = active ? 23 * ratio : 0; });
+  };
   function applyState(id:string,state:AssetState){
     const handle=handles.get(id);if(handle){handle.applyState(state);return;}
-    const li=lightById.get(id);if(li!==undefined){lamps.setColorAt(li,color.setHex(state.on??true?0xffedc8:0x38413e));if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;return;}
+    const li=lightById.get(id);if(li!==undefined){lightOn[li]=state.on??true;lamps.setColorAt(li,color.setHex(lightOn[li]?0xffedc8:0x38413e));if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;updateLightPools();return;}
     const di=deskById.get(id);if(di!==undefined){desks[di].occupied=state.occupied??false;refreshDesk(di);return;}
     const si=smokeById.get(id);if(si!==undefined){smoke.setColorAt(si,color.setHex(state.status==='alarm'?0xe95a46:state.status==='offline'?0x808781:0xe9ece3));if(smoke.instanceColor)smoke.instanceColor.needsUpdate=true;}
   }
   let ledTimer=0;
   function update(dt:number,time:number,env:PropEnv){for(const h of handles.values())h.tick?.(dt,time,env);if(rackLED){ledTimer+=dt;if(ledTimer>.5){ledTimer=0;for(let i=0;i<racks.length;i++)rackLED.setColorAt(i,color.setHex((i+Math.floor(time*2))%5===0?0x456e6d:0x6eb991));if(rackLED.instanceColor)rackLED.instanceColor.needsUpdate=true;}}}
-  function setActive(on:boolean){interior.visible=on;architecture.setCutaway(on);pools.forEach(light=>{light.intensity=on?.42:0;});}
+  function setActive(on:boolean){active=on;interior.visible=on;architecture.setCutaway(on);updateLightPools();}
   return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,applyState,update};
 }

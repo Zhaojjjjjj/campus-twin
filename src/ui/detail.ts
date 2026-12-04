@@ -3,6 +3,7 @@ import type { AssetInfo, AssetState, AssetType } from '../data/types';
 import { ASSET_TYPE_NAME, floorLabel } from '../data/types';
 import { escapeHtml } from './html';
 import { icon, type IconName } from './icons';
+import { setRollingText } from './motion';
 
 export interface DetailButton {
   label: string;
@@ -50,6 +51,7 @@ export function renderDetail(
   onClose: () => void,
   sourceLabel = '数据源'
 ): void {
+  const previousFloor = [...el.querySelectorAll<HTMLElement>('.d-metric-row')].find(row => row.querySelector('dt')?.textContent === '楼层')?.querySelector('dd')?.textContent ?? undefined;
   const active = el.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   const focusedAction = active?.dataset.act;
   const focusedClose = active?.classList.contains('d-close');
@@ -90,10 +92,18 @@ export function renderDetail(
       : state.status === 'offline'
         ? '设备离线，操作已停用'
         : info.type === 'elevator' ? '选择目标楼层' : `指令发送至${sourceLabel}`;
+  const actionsHtml = buttons.length ? `<section class="d-action-section" aria-label="设备操作"><div class="d-action-heading"><h3>设备操作</h3><span class="d-action-note">${escapeHtml(actionNote)}</span></div><div class="d-actions${info.type === 'elevator' ? ' elevator-actions' : ''}">${buttons.map((button, index) => `<button type="button" class="btn ${button.kind === 'primary' || button.kind === 'warn' ? button.kind : ''}" data-act="${index}"${actionDisabled ? ' disabled aria-disabled="true"' : ''}>${escapeHtml(button.label)}</button>`).join('')}</div><p class="d-action-feedback${feedbackKind === 'error' ? ' is-error' : ''}" role="${feedbackKind === 'error' ? 'alert' : 'status'}" aria-live="${feedbackKind === 'error' ? 'assertive' : 'polite'}"${feedbackText ? '' : ' hidden'}>${escapeHtml(feedbackText)}</p></section>` : '';
+  // Buttons never depend on live state (labels/order fixed per asset type) except `disabled`.
+  // Signature excludes disabled/feedback so an in-transit elevator's once-a-second telemetry
+  // tick does not tear down and recreate the floor buttons a user or test is mid-click on.
+  const actionsSig = JSON.stringify({ t: info.type, n: buttons.length, labels: buttons.map(b => b.label + '|' + (b.kind ?? '')) });
+  const prevActionsSig = el.dataset.actionsSig;
+  const prevActionsNode = el.querySelector<HTMLElement>('.d-action-section');
   el.classList.add('detail-card');
   el.dataset.scrollTop = String(scrollTop);
   el.dataset.restoreScrollTop = String(scrollTop);
   el.dataset.metaOpen = String(metaOpen);
+  el.dataset.actionsSig = actionsSig;
   el.innerHTML = `
     <div class="d-head">
       <span class="d-type-icon">${icon(typeIcon)}</span>
@@ -115,8 +125,40 @@ export function renderDetail(
       ${metricRows.length ? `<section class="d-section" aria-label="运行参数"><h3>运行参数</h3><dl>${metricRows.join('')}</dl></section>` : ''}
       ${metaRows.length ? `<details class="d-meta-details"${metaOpen ? ' open' : ''}><summary class="d-meta-summary"><span>设备档案</span><span class="d-meta-hint">${metaRows.length} 项</span></summary><dl>${metaRows.join('')}</dl></details>` : '<p class="empty-state">暂无补充参数</p>'}
     </div>
-      ${buttons.length ? `<section class="d-action-section" aria-label="设备操作"><div class="d-action-heading"><h3>设备操作</h3><span class="d-action-note">${escapeHtml(actionNote)}</span></div><div class="d-actions${info.type === 'elevator' ? ' elevator-actions' : ''}">${buttons.map((button, index) => `<button type="button" class="btn ${button.kind === 'primary' || button.kind === 'warn' ? button.kind : ''}" data-act="${index}"${actionDisabled ? ' disabled aria-disabled="true"' : ''}>${escapeHtml(button.label)}</button>`).join('')}</div><p class="d-action-feedback${feedbackKind === 'error' ? ' is-error' : ''}" role="${feedbackKind === 'error' ? 'alert' : 'status'}" aria-live="${feedbackKind === 'error' ? 'assertive' : 'polite'}"${feedbackText ? '' : ' hidden'}>${escapeHtml(feedbackText)}</p></section>` : ''}
+      ${actionsHtml}
   `;
+  // If the action button set is unchanged from the previous render, swap the freshly built
+  // `.d-action-section` out for the previous one so the actual button DOM nodes stay stable
+  // across ticks (telemetry re-renders this card ~1/s; recreating buttons breaks mid-click
+  // interactions and automation waiting on element stability).
+  let reusedActions = false;
+  if (prevActionsSig !== undefined && prevActionsSig === actionsSig && prevActionsNode) {
+    const freshActions = el.querySelector<HTMLElement>('.d-action-section');
+    if (freshActions) {
+      freshActions.replaceWith(prevActionsNode);
+      prevActionsNode.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((button, index) => {
+        const disabled = buttons.length ? actionDisabled : false;
+        button.disabled = disabled;
+        if (disabled) button.setAttribute('aria-disabled', 'true'); else button.removeAttribute('aria-disabled');
+        void index;
+      });
+      const note = prevActionsNode.querySelector<HTMLElement>('.d-action-note');
+      if (note) note.textContent = actionNote;
+      const feedback = prevActionsNode.querySelector<HTMLElement>('.d-action-feedback');
+      if (feedback) {
+        feedback.textContent = feedbackText;
+        feedback.classList.toggle('is-error', feedbackKind === 'error');
+        feedback.setAttribute('role', feedbackKind === 'error' ? 'alert' : 'status');
+        feedback.setAttribute('aria-live', feedbackKind === 'error' ? 'assertive' : 'polite');
+        feedback.hidden = !feedbackText;
+      }
+      reusedActions = true;
+    }
+  }
+  if (info.type === 'elevator' && previousFloor !== undefined) {
+    const floor = [...el.querySelectorAll<HTMLElement>('.d-metric-row')].find(row => row.querySelector('dt')?.textContent === '楼层')?.querySelector('dd');
+    if (floor) setRollingText(floor, floor.textContent ?? '', previousFloor);
+  }
 
   el.querySelector<HTMLButtonElement>('.d-close')!.addEventListener('click', onClose);
   el.querySelector<HTMLDetailsElement>('.d-meta-details')?.addEventListener('toggle', (event) => {
@@ -125,7 +167,7 @@ export function renderDetail(
   el.querySelector<HTMLElement>('.d-scroll')?.addEventListener('scroll', (event) => {
     if (!el.dataset.restoreScrollTop) el.dataset.scrollTop = String((event.currentTarget as HTMLElement).scrollTop);
   }, { passive: true });
-  el.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((button) => {
+  if (!reusedActions) el.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((button) => {
     button.addEventListener('click', () => {
       const action = buttons[Number(button.dataset.act)];
       if (!action || button.disabled) return;

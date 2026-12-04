@@ -12,6 +12,7 @@ export interface Engine {
   hour: number;
   nightFactor: number;
   setTimeOfDay(h: number): void;
+  setInteriorLighting(on: boolean): void;
   flyTo(pos: THREE.Vector3, look: THREE.Vector3, dur?: number): void;
   cancelFly(): void;
   onTick(cb: (dt: number, t: number) => void): void;
@@ -101,6 +102,7 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
   const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   let flyTask: Task | null = null;
   const ticks: ((dt: number, t: number) => void)[] = [];
+  let indoor = false;
   const engine: Engine = {
     scene, camera, controls, renderer, hour: 10, nightFactor: 0,
     setTimeOfDay(h) {
@@ -112,16 +114,21 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       engine.nightFactor = night;
       const azimuth = (hour - 6) / 12 * Math.PI;
       sunOffset.set(-Math.cos(azimuth) * 130 - 25, Math.max(0.28, elevation) * 160, 85);
-      sun.intensity = 0.25 + 1.95 * daylight;
+      sun.intensity = indoor ? 0.08 + 1.55 * daylight : 0.25 + 1.95 * daylight;
       sun.color.setHex(daylight > 0.9 ? 0xfff2da : daylight > 0.25 ? 0xf5c795 : 0xcadfe7);
-      hemi.intensity = 0.58 + 0.35 * daylight;
-      fill.intensity = 0.32 + 0.12 * daylight;
-      scene.environmentIntensity = 0.20 + 0.20 * daylight;
+      hemi.intensity = indoor ? 0.20 + 0.42 * daylight : 0.58 + 0.35 * daylight;
+      fill.intensity = indoor ? 0.12 + 0.16 * daylight : 0.32 + 0.12 * daylight;
+      scene.environmentIntensity = indoor ? 0.14 + 0.18 * daylight : 0.20 + 0.20 * daylight;
       const backdrop = NIGHT.clone().lerp(DAY, daylight);
       scene.background = backdrop;
       if (scene.fog) scene.fog.color.copy(backdrop);
       groundMat.color.copy(backdrop);
       document.documentElement.dataset.sceneTime = night > 0.5 ? 'night' : 'day';
+    },
+    setInteriorLighting(on) {
+      if (indoor === on) return;
+      indoor = on;
+      engine.setTimeOfDay(engine.hour);
     },
     flyTo(pos, look, duration = 1.2) {
       killTask(flyTask);

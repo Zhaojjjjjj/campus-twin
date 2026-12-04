@@ -12,6 +12,7 @@ import { RestTwinSource, WsTwinSource } from './data/remoteSource';
 import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState } from './data/types';
 import { createHud } from './ui/hud';
 import { renderDetail, type DetailButton } from './ui/detail';
+import type { InteriorPlan, PlannedRoom } from './world/interior-plan';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const engine = (() => {
@@ -44,6 +45,7 @@ let mode: 'campus' | 'building' | 'floor' = 'campus';
 let currentBuilding: BuildingBuild | null = null;
 let currentFloor = -1;
 let view: 'perspective' | 'top' = 'perspective';
+let currentRoom = '';
 let exploded = false;
 let selectedId: string | null = null;
 let unsubscribeDetail: (() => void) | null = null;
@@ -62,6 +64,7 @@ function formatTime(hour: number) {
 const hud = createHud(document.getElementById('ui') as HTMLElement, {
   onBuilding: openBuilding,
   onFloor: enterFloor,
+  onRoom: focusRoom,
   onHome: goCampus,
   onBuildingLevel: goBuildingLevel,
   onAlarm: () => store.injectAlarm(!store.alarmActive),
@@ -95,7 +98,7 @@ window.addEventListener('pagehide', () => source.stop());
 // 构图以真实可见包围盒和视口比例为准，不把模型裁在窗口边缘。
 function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[]) {
   const center = box.getCenter(new THREE.Vector3());
-  const direction = view === 'top' ? new THREE.Vector3(0, 1, 0.002) : mode === 'floor' ? new THREE.Vector3(-0.9, 1.65, 1.25) : new THREE.Vector3(1.05, 1.25, 1.3);
+  const direction = view === 'top' ? new THREE.Vector3(0, 1, 0.002) : mode === 'floor' ? new THREE.Vector3(-0.92, 1.3, 1.25) : new THREE.Vector3(1.05, 1.25, 1.3);
   direction.normalize();
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), direction).normalize();
   const up = new THREE.Vector3().crossVectors(direction, right).normalize();
@@ -116,6 +119,9 @@ function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[]) {
 }
 
 function resetView(duration = 1.0) {
+  currentRoom = '';
+  hud.setRoom('');
+  setRoomLabels(true);
   engine.scene.updateMatrixWorld(true);
   if (mode === 'floor' && currentBuilding) {
     const b = currentBuilding.cfg;
@@ -142,7 +148,29 @@ function resetView(duration = 1.0) {
   }
 }
 
+function setRoomLabels(visible: boolean) {
+  currentBuilding?.floors[currentFloor]?.interior.traverse(object => {
+    if (object.name.startsWith('room-label-')) object.visible = visible;
+  });
+}
+function focusRoom(id: string) {
+  if (mode !== 'floor' || !currentBuilding) return;
+  const plan = currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan;
+  const room = plan.rooms.find((entry: PlannedRoom) => entry.id === id);
+  clearSelection();
+  if (!room) { resetView(); return; }
+  currentRoom = room.id;
+  view = 'perspective'; hud.setView(view); hud.setRoom(room.id);
+  setRoomLabels(false);
+  const b = currentBuilding.cfg;
+  const look = new THREE.Vector3(b.x + (room.x0 + room.x1) / 2, currentFloor * b.floorH + 1, b.z + (room.z0 + room.z1) / 2);
+  const span = Math.max(room.x1 - room.x0, room.z1 - room.z0);
+  const distance = Math.max(12, span * 1.55, span / Math.max(.5, engine.camera.aspect));
+  engine.flyTo(look.clone().add(new THREE.Vector3(-.92, .8, 1.18).normalize().multiplyScalar(distance)), look, .75);
+}
+
 function syncScene() {
+  engine.setInteriorLighting(mode === 'floor');
   campus.group.visible = mode === 'campus';
   for (const b of buildings) {
     b.group.visible = mode === 'campus' || b === currentBuilding;
@@ -361,5 +389,5 @@ setInterval(refreshStats, 2000);
 // 运行期诊断接口，沿用原入口并暴露真实场景，便于模型定位与联调。
 (window as unknown as Record<string, unknown>).__twin = {
   store, engine, buildings, enterBuilding, enterFloor, goCampus, showAssetDetail,
-  resetView, get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded }; }
+  resetView, get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded, roomId: currentRoom }; }
 };

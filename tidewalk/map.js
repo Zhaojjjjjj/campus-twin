@@ -30,7 +30,8 @@ export function createCoastalMap(canopy, reducedMotion) {
   let previousZoom;
 
   function homePosition() {
-    return { x: layout.width <= 600 ? -42 : 0, y: layout.width > layout.height ? Math.min(-layout.top, 64) : 0, zoom: 1 };
+    const x = -(912.5 - WORLD_SIZE / 2) * layout.size / WORLD_SIZE;
+    return { x, y: layout.width > layout.height ? Math.min(-layout.top, layout.width <= 600 ? 12 : 64) : 0, zoom: 1 };
   }
 
   function constrain(state) {
@@ -122,7 +123,7 @@ export function createCoastalMap(canopy, reducedMotion) {
 
   function beginDrag() {
     const point = [...pointers.values()][0];
-    drag = { x: point.x, y: point.y, originX: camera.x, originY: camera.y, marker: point.marker, samples: [{ ...point }] };
+    drag = { x: point.x, y: point.y, originX: camera.x, originY: camera.y, marker: point.marker, samples: [{ x: camera.x, y: camera.y, time: point.time }] };
     pinch = null;
   }
 
@@ -191,7 +192,11 @@ export function createCoastalMap(canopy, reducedMotion) {
         if (!canopy.hasPointerCapture(event.pointerId)) canopy.setPointerCapture(event.pointerId);
       }
       moveDirect({ ...camera, x: drag.originX + point.x - drag.x, y: drag.originY + point.y - drag.y });
-      drag.samples.push(point);
+      drag.x = point.x;
+      drag.y = point.y;
+      drag.originX = camera.x;
+      drag.originY = camera.y;
+      drag.samples.push({ x: camera.x, y: camera.y, time: point.time });
       while (drag.samples.length > 2 && point.time - drag.samples[0].time > 80) drag.samples.shift();
     }
   });
@@ -244,22 +249,64 @@ export function createCoastalMap(canopy, reducedMotion) {
   }, { passive: false });
   window.addEventListener('scroll', () => { viewport = null; }, { passive: true, capture: true });
 
+  function revealPlace(id) {
+    if (pointers.size) return;
+    const marker = [...map.querySelectorAll('.map-marker')].find(item => item.dataset.mapPlace === id);
+    if (!marker) return;
+    // Native focus scrolling must not shift the clipped scene independently of its camera.
+    canopy.scrollLeft = canopy.scrollTop = 0;
+    const bounds = canopy.getBoundingClientRect();
+    const point = marker.transform.baseVal.consolidate().matrix;
+    const scale = layout.size / WORLD_SIZE * camera.zoom;
+    const x = bounds.left + layout.left + camera.x + point.e * scale;
+    const y = bounds.top + layout.top + camera.y + point.f * scale;
+    if (x > bounds.left + 18 && x < bounds.right - 18 && y > bounds.top + 12 && y < bounds.bottom - 24 && document.elementFromPoint(x, y)?.closest('.map-marker') === marker) return;
+    freeze();
+    Object.assign(target, constrain({ zoom: camera.zoom, x: layout.width * .46 - layout.left - point.e * scale, y: layout.height * .45 - layout.top - point.f * scale }));
+    easing = true;
+    if (reducedMotion.matches) Object.assign(camera, target);
+    requestPaint();
+  }
+
+  map.addEventListener('focusin', event => {
+    const marker = event.target.closest('.map-marker');
+    if (marker) revealPlace(marker.dataset.mapPlace);
+  });
+  canopy.addEventListener('keydown', event => {
+    if (event.target !== canopy || pointers.size) return;
+    const step = event.shiftKey ? 160 : 80;
+    const pans = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+    if (pans[event.key]) {
+      event.preventDefault();
+      freeze();
+      const [x, y] = pans[event.key];
+      moveDirect({ ...camera, x: camera.x + x, y: camera.y + y });
+    } else if (['+', '=', '-', '_', 'Home'].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === 'Home') canopy.querySelector('[data-action="reset-map"]').click();
+      else zoomTo(Number((target.zoom + (event.key === '-' || event.key === '_' ? -.2 : .2)).toFixed(4)));
+    }
+  });
+
   function resize() {
     const width = canopy.clientWidth;
     const height = canopy.clientHeight;
     if (layout?.width === width && layout?.height === height) return;
     const firstLayout = !layout;
+    const atHome = firstLayout || (camera.zoom === 1 && Math.hypot(camera.x - homePosition().x, camera.y - homePosition().y) < .1);
     const centerX = layout ? (layout.width / 2 - layout.left - camera.x) / (layout.size * camera.zoom) : .5;
     const centerY = layout ? (layout.height / 2 - layout.top - camera.y) / (layout.size * camera.zoom) : .5;
-    const size = Math.ceil(Math.max(width, height) * (width > height ? 1.08 : 1.18));
-    layout = { width, height, size, left: (width - size) / 2, top: (height - size) / 2 };
+    const narrow = width < height * .65;
+    const size = Math.ceil(Math.max(width, height) * (narrow ? 1.02 : width > height ? 1.08 : 1.18));
+    layout = { width, height, size, narrow, left: (width - size) / 2, top: (height - size) / 2 };
+    canopy.classList.toggle('is-narrow', narrow);
     scene.style.width = `${size}px`;
     scene.style.height = `${size}px`;
     scene.style.left = `${layout.left}px`;
     scene.style.top = `${layout.top}px`;
     camera.x = width / 2 - layout.left - centerX * size * camera.zoom;
     camera.y = height / 2 - layout.top - centerY * size * camera.zoom;
-    if (firstLayout) Object.assign(camera, homePosition());
+    if (atHome) Object.assign(camera, homePosition());
     constrain(camera);
     freeze();
     viewport = null;
@@ -281,6 +328,7 @@ export function createCoastalMap(canopy, reducedMotion) {
   });
 
   return {
+    revealPlace,
     zoomBy(delta) { zoomTo(Number((target.zoom + delta).toFixed(4))); },
     reset() {
       if (pointers.size) return;
