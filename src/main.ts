@@ -11,8 +11,11 @@ import { MockTwinSource } from './data/mockSource';
 import { RestTwinSource, WsTwinSource, UnavailableTwinSource } from './data/remoteSource';
 import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth } from './data/types';
 import { createHud } from './ui/hud';
+import { createWorkspace } from './ui/workspace';
+import { ViewBookmarks } from './data/bookmarks';
 import { renderDetail, type DetailButton } from './ui/detail';
 import type { InteriorPlan, PlannedRoom } from './world/interior-plan';
+import { decodeSpatialHash, encodeSpatialHash, normalizeSpatialView, withSpatialHash, type SpatialCatalog, type SpatialViewV1 } from './navigation';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const engine = (() => {
@@ -48,9 +51,22 @@ let view: 'perspective' | 'top' = 'perspective';
 let currentRoom = '';
 let exploded = false;
 let selectedId: string | null = null;
+let locatedSelection = false;
 let unsubscribeDetail: (() => void) | null = null;
 let hoverBuildingId: string | null = null;
 let lastBuildingNavigation = -Infinity;
+let timeMinutes = 600;
+let appliedHash = '';
+const spatialCatalog: SpatialCatalog = {
+  buildings: CAMPUS.buildings,
+  assets: store.assets,
+  hasRoom(buildingId, floorIdx, id) {
+    const building = buildings.find(b => b.cfg.id === buildingId);
+    const plan = building?.floors[floorIdx]?.group.userData.interiorPlan as InteriorPlan | undefined;
+    return Boolean(plan?.rooms.some(room => room.id === id));
+  },
+  elevatorFloor: id => store.elevatorTel.get(id)?.floor
+};
 const selection = new THREE.Box3Helper(new THREE.Box3(), 0x678b69);
 selection.name = 'asset-selection';
 selection.visible = false;
@@ -65,11 +81,12 @@ const hud = createHud(document.getElementById('ui') as HTMLElement, {
   onBuilding: openBuilding,
   onFloor: enterFloor,
   onRoom: focusRoom,
+  onWorkspace(section) { workspace.open(section); },
   onHome: goCampus,
   onBuildingLevel: goBuildingLevel,
   onAlarm() {
     const report = (receipt: CommandReceipt | void) => {
-      if (receipt?.status === 'failed') hud.pushLog(`演练未启动：${receipt.reason || '请求失败，结果未确认'}`);
+      if (receipt?.status === 'failed') store.applyEvent({ kind: 'log', text: `演练未启动：${receipt.reason || '请求失败，结果未确认'}` });
     };
     try {
       const result = store.injectAlarm(!store.drillActive);
@@ -79,9 +96,13 @@ const hud = createHud(document.getElementById('ui') as HTMLElement, {
     } catch (error) { report({ status: 'failed', reason: error instanceof Error ? error.message : '请求失败，结果未确认' }); }
   },
   onExplode: toggleExploded,
-  onTime(hour) { engine.setTimeOfDay(hour); hud.setClock(formatTime(hour)); },
-  onView(next) { view = next; hud.setView(next); resetView(); },
-  onReset() { view = 'perspective'; hud.setView(view); resetView(); },
+  onTime(hour) { applySpatialView({ ...captureSpatialView(), timeMinutes: Math.round(hour * 60) }, 'replace', .75, true); },
+  onView(next) { applySpatialView({ ...captureSpatialView(), view: next }, 'push', .75, true); },
+  onReset() {
+    const next = captureSpatialView();
+    if (next.target.kind === 'room') next.target = { kind: 'overview' };
+    applySpatialView({ ...next, view: 'perspective' }, 'push', .75, true);
+  },
   onZoom(factor) {
     const target = engine.controls.target.clone();
     const offset = engine.camera.position.clone().sub(target);
@@ -93,7 +114,40 @@ hud.setBuildings(CAMPUS.buildings.map(b => ({ id: b.id, name: b.name, desc: b.de
 hud.setContext('campus');
 hud.setView('perspective');
 hud.setClock('10:00');
-store.onLog(text => hud.pushLog(text));
+const workspace = createWorkspace(document.getElementById('ui') as HTMLElement, {
+  buildings: CAMPUS.buildings,
+  assets: store.assets,
+  getState: id => store.getState(id),
+  onState: cb => store.onAny(() => cb()),
+  bookmarks: new ViewBookmarks(spatialCatalog),
+  events: store.events,
+  getView: () => normalizeSpatialView(captureSpatialView(true), spatialCatalog).view,
+  locateAsset: showAssetDetail,
+  applyView: next => { applySpatialView(next); },
+  beforeOpen: () => hud.prepareWorkspace()
+});
+// Coalesce snapshot work, but deliver every ticker transition in order.
+const presentedEvents = new Set<string>();
+// Bound temporary ID bookkeeping even during a synchronous burst before the next frame.
+const presentedEventBudget = (store.assets.size * 2 + 202) * 2;
+let eventSummaryFrame = 0;
+function refreshEventSummary() {
+  const active = store.events.active;
+  const retained = [...active, ...store.events.history];
+  presentedEvents.clear();
+  for (const item of retained) presentedEvents.add(item.id);
+  hud.setEventSummary(active.length, retained.filter(item => !item.read).length);
+}
+store.events.onChange(record => {
+  hud.updateEvent(record, !presentedEvents.has(record.id));
+  presentedEvents.add(record.id);
+  if (presentedEvents.size > presentedEventBudget) refreshEventSummary();
+  if (eventSummaryFrame) return;
+  eventSummaryFrame = requestAnimationFrame(() => {
+    eventSummaryFrame = 0;
+    refreshEventSummary();
+  });
+});
 store.onAlarm(on => hud.alarm(on));
 const source = DATA_SOURCE.mode === 'ws'
   ? DATA_SOURCE.wsUrl ? new WsTwinSource(DATA_SOURCE.wsUrl) : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址')
@@ -144,8 +198,12 @@ function clearRoomFocus() {
   hud.setRoom('');
 }
 function resetView(duration = 1.0) {
-  clearRoomFocus();
   engine.scene.updateMatrixWorld(true);
+  if (selectedId) {
+    const bounds = selection.visible ? selection.box : assetBounds(selectedId, locatedSelection);
+    if (bounds) { frame(bounds.clone().expandByScalar(1.7), duration); return; }
+  }
+  if (currentRoom) { frameRoom(currentRoom, duration); return; }
   if (mode === 'floor' && currentBuilding) {
     const b = currentBuilding.cfg;
     const y = currentFloor * b.floorH;
@@ -175,19 +233,20 @@ function setRoomLabels(visible: boolean) {
   currentBuilding?.floors[currentFloor]?.setRoomLabelsVisible(visible);
 }
 function focusRoom(id: string) {
+  if (mode !== 'floor') return;
+  applySpatialView({ ...captureSpatialView(), target: id ? { kind: 'room', id } : { kind: 'overview' } });
+}
+function frameRoom(id: string, duration = .75) {
   if (mode !== 'floor' || !currentBuilding) return;
   const plan = currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan;
   const room = plan.rooms.find((entry: PlannedRoom) => entry.id === id);
-  clearSelection();
-  if (!room) { resetView(); return; }
-  currentRoom = room.id;
-  view = 'perspective'; hud.setView(view); hud.setRoom(room.id);
-  setRoomLabels(false);
+  if (!room) return;
   const b = currentBuilding.cfg;
   const look = new THREE.Vector3(b.x + (room.x0 + room.x1) / 2, currentFloor * b.floorH + 1, b.z + (room.z0 + room.z1) / 2);
   const span = Math.max(room.x1 - room.x0, room.z1 - room.z0);
   const distance = Math.max(12, span * 1.55, span / Math.max(.5, engine.camera.aspect));
-  engine.flyTo(look.clone().add(new THREE.Vector3(-.92, .8, 1.18).normalize().multiplyScalar(distance)), look, .75);
+  const direction = view === 'top' ? new THREE.Vector3(0, 1, .002) : new THREE.Vector3(-.92, .8, 1.18);
+  engine.flyTo(look.clone().add(direction.normalize().multiplyScalar(distance)), look, duration);
 }
 
 function syncScene() {
@@ -201,20 +260,64 @@ function syncScene() {
   hud.setExploded(exploded);
   hud.tooltip(null);
 }
+function captureSpatialView(includePicked = false): SpatialViewV1 {
+  return {
+    version: 1, level: mode,
+    ...(currentBuilding ? { buildingId: currentBuilding.cfg.id } : {}),
+    ...(mode === 'floor' ? { floorIdx: currentFloor } : {}),
+    // Ordinary picks are transient; display controls must not turn them into navigation.
+    target: selectedId && (locatedSelection || includePicked) ? { kind: 'asset', id: selectedId } : currentRoom ? { kind: 'room', id: currentRoom } : { kind: 'overview' },
+    view, exploded, timeMinutes
+  };
+}
+
+/** All semantic navigation shares one scene transition and one history boundary. */
+function applySpatialView(input: unknown, historyMode: 'push' | 'replace' | 'replay' = 'push', duration = .75, retainPickedSelection = false) {
+  const result = normalizeSpatialView(input, spatialCatalog);
+  const next = result.view;
+  const previous = captureSpatialView();
+  const spaceChanged = next.level !== mode || next.buildingId !== currentBuilding?.cfg.id || next.floorIdx !== (mode === 'floor' ? currentFloor : undefined);
+  const targetChanged = JSON.stringify(next.target) !== JSON.stringify(previous.target);
+  if (spaceChanged || targetChanged || (selectedId && !locatedSelection && !retainPickedSelection)) {
+    clearRoomFocus();
+    clearSelection();
+  }
+  if (spaceChanged) {
+    currentBuilding?.setMode('campus');
+    currentBuilding = buildings.find(b => b.cfg.id === next.buildingId) ?? null;
+    mode = next.level;
+    currentFloor = next.floorIdx ?? -1;
+    currentBuilding?.setMode(mode, mode === 'floor' ? currentFloor : undefined);
+  }
+  view = next.view;
+  exploded = next.exploded;
+  currentBuilding?.setExplodeTarget(exploded ? 1 : 0);
+  timeMinutes = next.timeMinutes;
+  engine.setTimeOfDay(timeMinutes / 60);
+  hud.setClock(formatTime(timeMinutes / 60));
+  hud.setView(view);
+  if (spaceChanged) syncScene();
+  hud.setExploded(exploded);
+  if (next.target.kind === 'room') {
+    currentRoom = next.target.id;
+    hud.setRoom(currentRoom);
+    setRoomLabels(false);
+  } else if (next.target.kind === 'asset' && (spaceChanged || targetChanged || !selectedId)) {
+    mountAssetDetail(next.target.id, assetBounds(next.target.id, true), true);
+  }
+  const onlyTime = !spaceChanged && !targetChanged && previous.view === view && previous.exploded === exploded;
+  if (!onlyTime || !appliedHash || historyMode !== 'replace') resetView(duration);
+  const hash = encodeSpatialHash(next);
+  if (historyMode !== 'replay' && location.hash !== hash) {
+    history[historyMode === 'push' ? 'pushState' : 'replaceState'](null, '', withSpatialHash(location.href, next));
+  }
+  appliedHash = hash;
+  hud.notice(result.warning);
+  return result;
+}
 function enterBuilding(id: string) {
-  const building = buildings.find(b => b.cfg.id === id);
-  if (!building) return;
-  clearRoomFocus();
-  clearSelection();
-  currentBuilding?.setMode('campus');
-  currentBuilding = building;
-  currentFloor = -1;
-  mode = 'building';
-  exploded = false;
-  building.setMode('building');
-  building.setExplodeTarget(0);
-  syncScene();
-  resetView();
+  if (!buildings.some(b => b.cfg.id === id)) return;
+  applySpatialView({ ...captureSpatialView(), level: 'building', buildingId: id, floorIdx: undefined, target: { kind: 'overview' }, exploded: false });
 }
 function openBuilding(id: string) {
   lastBuildingNavigation = performance.now();
@@ -223,48 +326,30 @@ function openBuilding(id: string) {
 }
 function enterFloor(index: number) {
   if (!currentBuilding || !Number.isInteger(index) || index < 0 || index >= currentBuilding.cfg.floors) return;
-  clearRoomFocus();
-  clearSelection();
-  mode = 'floor';
-  currentFloor = index;
-  exploded = false;
-  currentBuilding.setMode('floor', index);
-  syncScene();
-  resetView();
+  applySpatialView({ ...captureSpatialView(), level: 'floor', floorIdx: index, target: { kind: 'overview' }, exploded: false });
 }
-function goBuildingLevel() {
-  if (!currentBuilding) return;
-  clearRoomFocus();
-  clearSelection();
-  mode = 'building';
-  currentFloor = -1;
-  exploded = false;
-  currentBuilding.setMode('building');
-  currentBuilding.setExplodeTarget(0);
-  syncScene();
-  resetView();
-}
+function goBuildingLevel() { if (currentBuilding) enterBuilding(currentBuilding.cfg.id); }
 function goCampus() {
-  clearRoomFocus();
-  clearSelection();
-  currentBuilding?.setMode('campus');
-  currentBuilding = null;
-  currentFloor = -1;
-  mode = 'campus';
-  exploded = false;
-  syncScene();
-  resetView();
+  applySpatialView({ ...captureSpatialView(), level: 'campus', buildingId: undefined, floorIdx: undefined, target: { kind: 'overview' }, exploded: false });
 }
 function toggleExploded() {
-  if (!currentBuilding || mode !== 'building') return;
-  exploded = !exploded;
-  currentBuilding.setExplodeTarget(exploded ? 1 : 0);
-  hud.setExploded(exploded);
-  resetView();
+  if (mode === 'building') applySpatialView({ ...captureSpatialView(), exploded: !exploded }, 'push', .75, true);
+}
+function closeAssetDetail() {
+  if (!locatedSelection) { clearSelection(); return; }
+  applySpatialView({ ...captureSpatialView(), target: { kind: 'overview' } });
+}
+function showAssetDetail(id: string) {
+  const info = store.assets.get(id);
+  if (!info) return;
+  const explicitFloor = mode === 'floor' && currentBuilding?.cfg.id === info.buildingId;
+  applySpatialView({ ...captureSpatialView(), level: explicitFloor ? 'floor' : 'building', buildingId: info.buildingId,
+    floorIdx: explicitFloor ? currentFloor : undefined, target: { kind: 'asset', id }, exploded: false });
 }
 
 function clearSelection() {
   selectedId = null;
+  locatedSelection = false;
   unsubscribeDetail?.();
   unsubscribeDetail = null;
   selection.visible = false;
@@ -284,7 +369,7 @@ function detailButtons(info: AssetInfo, state: AssetState | undefined): DetailBu
     default: return [];
   }
 }
-function assetBounds(id: string): THREE.Box3 | null {
+function assetBounds(id: string, landing = false): THREE.Box3 | null {
   engine.scene.updateMatrixWorld(true);
   const handle = handles.get(id);
   if (handle) return new THREE.Box3().setFromObject(handle.object);
@@ -292,8 +377,9 @@ function assetBounds(id: string): THREE.Box3 | null {
   const building = buildings.find(b => b.cfg.id === info?.buildingId);
   if (!building) return null;
   if (info?.type === 'elevator') {
-    const cab = building.group.getObjectByName(`elevator-cab-${id}`);
-    return cab ? new THREE.Box3().setFromObject(cab) : null;
+    const object = landing ? building.floors[currentFloor]?.shaftDoors.find(door => door.pickId === id)?.object
+      : building.group.getObjectByName(`elevator-cab-${id}`);
+    return object ? new THREE.Box3().setFromObject(object) : null;
   }
   const floor = building.floors[info?.floorIdx ?? -1];
   if (!floor) return null;
@@ -310,15 +396,16 @@ function assetBounds(id: string): THREE.Box3 | null {
   }
   return null;
 }
-function showAssetDetail(id: string) {
+function mountAssetDetail(id: string, bounds = assetBounds(id), located = false) {
   const info = store.assets.get(id);
   if (!info) return;
   clearSelection();
   selectedId = id;
+  locatedSelection = located;
   const el = document.createElement('div');
   const render = () => {
     const state = store.getState(id);
-    renderDetail(el, info, state, detailButtons(info, state), clearSelection, store.sourceLabel, {
+    renderDetail(el, info, state, detailButtons(info, state), closeAssetDetail, store.sourceLabel, {
       source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id)
     });
   };
@@ -336,8 +423,7 @@ function showAssetDetail(id: string) {
   const stopFreshness = store.onFreshness(updatedId => { if (updatedId === id) refresh(); });
   const stopCommand = store.onCommand(updatedId => { if (updatedId === id) refresh(); });
   unsubscribeDetail = () => { stopHealth(); stopFreshness(); stopCommand(); };
-  const box = assetBounds(id);
-  if (box) { selection.box.copy(box).expandByScalar(0.07); selection.visible = true; }
+  if (bounds) { selection.box.copy(bounds).expandByScalar(0.07); selection.visible = true; }
 }
 
 const escapeText = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -365,9 +451,9 @@ initPicking(engine, () => {
     }
   },
   onSelect(pick) {
-    if (!pick) { clearSelection(); return; }
+    if (!pick) { if (selectedId) closeAssetDetail(); return; }
     if (pick.data.kind === 'building') openBuilding(pick.data.id);
-    else showAssetDetail(pick.data.id);
+    else mountAssetDetail(pick.data.id);
   },
   onDoubleClick(pick) {
     if (pick?.data.kind === 'building') openBuilding(pick.data.id);
@@ -379,15 +465,28 @@ initPicking(engine, () => {
 });
 
 window.addEventListener('keydown', event => {
-  if (event.defaultPrevented || (event.target as HTMLElement)?.matches('input, textarea, [contenteditable="true"]')) return;
-  if (event.key === 'Escape') {
-    if (selectedId) clearSelection();
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || document.querySelector('dialog[open]') ||
+    (event.target as HTMLElement)?.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (event.key === '/') {
+    event.preventDefault();
+    workspace.open('search');
+  } else if (event.key === 'Escape') {
+    if (selectedId) closeAssetDetail();
     else if (mode === 'floor') goBuildingLevel();
     else if (mode === 'building') goCampus();
   } else if (event.key.toLowerCase() === 'e') toggleExploded();
 });
 window.addEventListener('resize', () => requestAnimationFrame(() => resetView(0)));
-requestAnimationFrame(() => resetView(0));
+function restoreSpatialHash(initial = false) {
+  const result = location.hash ? decodeSpatialHash(location.hash, spatialCatalog) : normalizeSpatialView({ version: 1, level: 'campus', target: { kind: 'overview' }, view: 'perspective', exploded: false, timeMinutes: 600 }, spatialCatalog);
+  const canonical = encodeSpatialHash(result.view);
+  if (!initial && canonical === appliedHash) { if (result.warning) hud.notice(result.warning); return; }
+  applySpatialView(result.view, initial ? 'replace' : 'replay', initial ? 0 : .75);
+  if (result.warning) hud.notice(result.warning);
+}
+window.addEventListener('popstate', () => restoreSpatialHash());
+window.addEventListener('hashchange', () => restoreSpatialHash());
+restoreSpatialHash(true);
 
 const projection = new THREE.Vector3();
 let frames = 0, fpsStarted = performance.now();
@@ -428,5 +527,6 @@ setInterval(refreshStats, 2000);
 // 运行期诊断接口，沿用原入口并暴露真实场景，便于模型定位与联调。
 (window as unknown as Record<string, unknown>).__twin = {
   store, engine, buildings, enterBuilding, enterFloor, goCampus, showAssetDetail,
-  resetView, get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded, roomId: currentRoom }; }
+  resetView, applySpatialView, captureSpatialView,
+  get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded, roomId: currentRoom, selectedId, timeMinutes }; }
 };

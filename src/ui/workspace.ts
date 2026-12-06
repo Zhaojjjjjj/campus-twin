@@ -1,0 +1,559 @@
+import { AssetSearch, type AssetSearchFilters } from '../data/search';
+import type { ViewBookmark, ViewBookmarks } from '../data/bookmarks';
+import type { SessionEvent, SessionEvents } from '../data/events';
+import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState } from '../data/types';
+import { withSpatialHash, type SpatialViewV1 } from '../navigation';
+
+export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events';
+
+export interface WorkspaceOptions {
+  buildings: readonly { id: string; name: string; floors: number }[];
+  assets: ReadonlyMap<string, AssetInfo>;
+  getState(id: string): AssetState | undefined;
+  onState(cb: () => void): () => void;
+  bookmarks: ViewBookmarks;
+  events: SessionEvents;
+  getView(): SpatialViewV1;
+  locateAsset(id: string): void;
+  applyView(view: SpatialViewV1): void;
+  /** Close mobile navigation/tooltips and return a visible focus-restoration target. */
+  beforeOpen(): HTMLElement | undefined;
+}
+
+export interface Workspace {
+  open(section: WorkspaceSection, opener?: HTMLElement): void;
+  destroy(): void;
+}
+
+const STATUS: Record<AssetState['status'], string> = {
+  unknown: '待同步', online: '在线', offline: '离线', warning: '预警', alarm: '告警'
+};
+const KIND: Record<SessionEvent['kind'], string> = {
+  incident: '设备状态', log: '会话记录', drill: '演练记录', test: '自检记录', 'source-alarm': '来源上报'
+};
+const PAGE_SIZE = 50;
+
+type EventFilter = 'active' | 'all' | 'unread';
+interface SearchRow { node: HTMLLIElement; status: HTMLSpanElement }
+interface BookmarkRow { node: HTMLLIElement; name: HTMLElement; summary: HTMLElement; remove: HTMLButtonElement }
+interface EventRow {
+  node: HTMLLIElement; title: HTMLElement; message: HTMLElement; meta: HTMLElement;
+  status: HTMLElement; readState: HTMLElement; time: HTMLTimeElement;
+  locate: HTMLButtonElement; read: HTMLButtonElement;
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setText(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function visible(node: HTMLElement | undefined | null): node is HTMLElement {
+  if (!node?.isConnected || node.closest('[hidden], [inert]') || node.matches(':disabled') || !node.getClientRects().length) return false;
+  const visibility = getComputedStyle(node).visibility;
+  return visibility !== 'hidden' && visibility !== 'collapse';
+}
+
+/** Do not detach unchanged rows: a focused result must survive telemetry updates. */
+function reconcile(list: HTMLElement, rows: readonly HTMLElement[]): void {
+  const wanted = new Set(rows);
+  const focused = list.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+  for (const child of [...list.children]) if (!wanted.has(child as HTMLElement)) child.remove();
+  let cursor = list.firstElementChild;
+  for (const row of rows) {
+    if (row === cursor) cursor = cursor.nextElementSibling;
+    else list.insertBefore(row, cursor);
+  }
+  if (focused && list.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
+}
+
+/** A single lazy native modal; no device state is copied into the workspace. */
+export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): Workspace {
+  let dialog: HTMLDialogElement | undefined;
+  let section: WorkspaceSection = 'search';
+  let destroyed = false;
+  let sessionOpen = false;
+  let restoreTarget: HTMLElement | undefined;
+  let originalOpener: HTMLElement | undefined;
+  let generation = 0;
+  let copyRequest = 0;
+  let frame: number | undefined;
+  let search: AssetSearch;
+  let searchPage = 0;
+  let eventPage = 0;
+  let eventFilter: EventFilter = 'active';
+  let rowSequence = 0;
+  const disposers: (() => void)[] = [];
+  const listeners = new AbortController();
+  const searchRows = new Map<string, SearchRow>();
+  const bookmarkRows = new Map<string, BookmarkRow>();
+  const eventRows = new Map<string, EventRow>();
+  const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => dialog!.querySelector<T>(selector)!;
+
+  const cancelFrame = (): void => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+  };
+  const restoreFocus = (): void => {
+    const targets = [restoreTarget, originalOpener, root.querySelector<HTMLElement>('#btn-nav-open'),
+      ...root.querySelectorAll<HTMLElement>('button[aria-controls="workspace-dialog"]')];
+    targets.find(visible)?.focus({ preventScroll: true });
+  };
+  const close = (restore = true): void => {
+    if (!dialog?.open) return;
+    sessionOpen = false;
+    generation++;
+    cancelFrame();
+    dialog.close();
+    if (restore) restoreFocus();
+  };
+  const navigate = (action: () => void, assetTarget = true): void => {
+    action();
+    close(!assetTarget);
+    if (assetTarget) {
+      const detailClose = root.querySelector<HTMLElement>('#detail .d-close');
+      if (visible(detailClose)) detailClose.focus({ preventScroll: true });
+      else restoreFocus();
+    }
+  };
+  const schedule = (pane: WorkspaceSection): void => {
+    if (destroyed || !dialog?.open || section !== pane || frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      if (!destroyed && dialog?.open && section === pane) render(pane);
+    });
+  };
+
+  const viewSummary = (view: SpatialViewV1): string => {
+    const building = options.buildings.find(item => item.id === view.buildingId);
+    const location = view.level === 'campus' ? '园区总览' : [building?.name ?? view.buildingId,
+      view.level === 'floor' && view.floorIdx !== undefined ? floorLabel(view.floorIdx) : '楼栋总览'].join(' · ');
+    const target = view.target.kind === 'asset' ? options.assets.get(view.target.id)?.name ?? view.target.id
+      : view.target.kind === 'room' ? view.target.id : '';
+    const minutes = view.timeMinutes;
+    const time = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+    return [location, target, view.view === 'top' ? '俯视' : '透视', view.exploded ? '楼层展开' : '', time].filter(Boolean).join(' · ');
+  };
+
+  const syncFloors = (): void => {
+    const buildingId = $<HTMLSelectElement>('#workspace-building').value;
+    const floors = buildingId ? options.buildings.find(item => item.id === buildingId)?.floors ?? 0
+      : Math.max(0, ...options.buildings.map(item => item.floors));
+    const select = $<HTMLSelectElement>('#workspace-floor');
+    const previous = select.value;
+    select.replaceChildren(new Option('全部楼层', ''));
+    for (let idx = 0; idx < floors; idx++) select.add(new Option(floorLabel(idx), String(idx)));
+    select.value = previous !== '' && Number(previous) < floors ? previous : '';
+  };
+
+  const renderSearch = (): void => {
+    const buildingId = $<HTMLSelectElement>('#workspace-building').value;
+    const floor = $<HTMLSelectElement>('#workspace-floor').value;
+    const type = $<HTMLSelectElement>('#workspace-type').value;
+    const status = $<HTMLSelectElement>('#workspace-status').value;
+    const filters: AssetSearchFilters = {
+      ...(buildingId ? { buildingId } : {}), ...(floor !== '' ? { floorIdx: Number(floor) } : {}),
+      ...(type ? { type: type as AssetInfo['type'] } : {}), ...(status ? { status: status as AssetState['status'] } : {})
+    };
+    const result = search.query($<HTMLInputElement>('#asset-search').value, filters, options.getState, searchPage);
+    searchPage = result.page;
+    const ids = new Set(result.items.map(item => item.id));
+    for (const id of searchRows.keys()) if (!ids.has(id)) searchRows.delete(id);
+    const rows = result.items.map(asset => {
+      let row = searchRows.get(asset.id);
+      if (!row) {
+        const node = element('li', 'workspace-search-item');
+        const button = element('button', 'search-result');
+        button.type = 'button';
+        button.dataset.assetId = asset.id;
+        const copy = element('span', 'workspace-asset-copy');
+        const heading = element('span', 'workspace-asset-heading');
+        heading.append(element('strong', 'workspace-row-title', asset.name), element('span', 'workspace-asset-id', asset.id));
+        copy.append(heading, element('span', 'workspace-row-meta', [ASSET_TYPE_NAME[asset.type], asset.buildingName,
+          floorLabel(asset.floorIdx), asset.roomName].filter(Boolean).join(' · ')));
+        const state = element('span', 'workspace-status');
+        const arrow = element('span', 'workspace-row-arrow', '›');
+        arrow.setAttribute('aria-hidden', 'true');
+        button.append(copy, state, arrow);
+        node.append(button);
+        row = { node, status: state };
+        searchRows.set(asset.id, row);
+      }
+      const state = options.getState(asset.id)?.status ?? 'unknown';
+      if (row.status.dataset.status !== state) row.status.dataset.status = state;
+      setText(row.status, STATUS[state]);
+      return row.node;
+    });
+    reconcile($('#workspace-search-list'), rows);
+    $('#workspace-search-empty').hidden = result.total !== 0;
+    setText($('#workspace-search-summary'), `找到 ${result.total} 台设备`);
+    setText($('#workspace-search-page'), `${result.total ? result.page + 1 : 0} / ${result.pages}`);
+    $<HTMLButtonElement>('#workspace-search-prev').disabled = result.page === 0;
+    $<HTMLButtonElement>('#workspace-search-next').disabled = result.page + 1 >= result.pages;
+  };
+
+  const createBookmarkRow = (item: ViewBookmark): BookmarkRow => {
+    const node = element('li', 'bookmark-row');
+    node.dataset.bookmarkId = item.id;
+    const copy = element('div', 'workspace-row-copy');
+    const name = element('strong', 'workspace-row-title');
+    name.id = `workspace-row-title-${++rowSequence}`;
+    const summary = element('p', 'workspace-row-meta');
+    copy.append(name, summary);
+    const actions = element('div', 'workspace-row-actions');
+    const restore = element('button', 'workspace-button', '恢复视图');
+    restore.type = 'button';
+    restore.dataset.action = 'restore';
+    const remove = element('button', 'workspace-text-button', '删除收藏');
+    remove.type = 'button';
+    remove.dataset.action = 'remove';
+    restore.setAttribute('aria-describedby', name.id);
+    remove.setAttribute('aria-describedby', name.id);
+    actions.append(restore, remove);
+    node.append(copy, actions);
+    return { node, name, summary, remove };
+  };
+
+  const renderBookmarks = (): void => {
+    const { bookmarks } = options;
+    const readonly = bookmarks.mode === 'quarantined';
+    const ids = new Set(bookmarks.items.map(item => item.id));
+    for (const id of bookmarkRows.keys()) if (!ids.has(id)) bookmarkRows.delete(id);
+    const rows = bookmarks.items.map(item => {
+      const row = bookmarkRows.get(item.id) ?? createBookmarkRow(item);
+      bookmarkRows.set(item.id, row);
+      setText(row.name, item.name || '未命名视图');
+      setText(row.summary, viewSummary(item.view));
+      row.remove.disabled = readonly;
+      return row.node;
+    });
+    reconcile($('#workspace-bookmark-list'), rows);
+    $('#workspace-bookmark-empty').hidden = bookmarks.items.length !== 0;
+    $<HTMLInputElement>('#workspace-bookmark-name').disabled = readonly;
+    $<HTMLButtonElement>('#workspace-bookmark-add').disabled = readonly;
+    const notice = bookmarks.notice || (readonly ? '收藏存储已只读隔离，不会覆盖原始内容。'
+      : bookmarks.mode === 'memory' ? '存储不可用，收藏仅本页保留。' : '保存在此浏览器；只保存空间视图，不包含设备状态。');
+    setText($('#bookmark-notice'), notice);
+    $('#bookmark-notice').dataset.mode = bookmarks.mode;
+    setText($('#workspace-bookmark-count'), `${bookmarks.items.length} / 50 个视图`);
+  };
+
+  const renderShare = (): void => {
+    const input = $<HTMLInputElement>('#workspace-share-link');
+    const link = withSpatialHash(window.location.href, options.getView());
+    if (input.value !== link) input.value = link;
+  };
+  const copyLink = async (): Promise<void> => {
+    renderShare();
+    const input = $<HTMLInputElement>('#workspace-share-link');
+    const link = input.value;
+    const currentGeneration = generation;
+    const request = ++copyRequest;
+    const button = $<HTMLButtonElement>('#workspace-share-copy');
+    button.disabled = true;
+    setText($('#share-feedback'), '正在复制…');
+    const current = (): boolean => !destroyed && !!dialog?.open && section === 'share'
+      && generation === currentGeneration && copyRequest === request;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(link);
+      if (current()) {
+        button.disabled = false;
+        setText($('#share-feedback'), '已复制点击时的视图链接。');
+      }
+    } catch {
+      if (!current()) return;
+      button.disabled = false;
+      setText($('#share-feedback'), '无法自动复制，请手动复制当前完整链接。');
+      input.focus({ preventScroll: true });
+      input.select();
+      input.setSelectionRange(0, input.value.length);
+    }
+  };
+
+  const createEventRow = (event: SessionEvent): EventRow => {
+    const node = element('li', 'session-event-row');
+    node.dataset.eventId = event.id;
+    const heading = element('div', 'workspace-event-heading');
+    const title = element('strong', 'workspace-row-title');
+    title.id = `workspace-row-title-${++rowSequence}`;
+    const status = element('span', 'workspace-status');
+    heading.append(title, status);
+    const message = element('p', 'workspace-event-message');
+    const details = element('div', 'workspace-event-details');
+    const meta = element('span', 'workspace-row-meta');
+    const time = element('time', 'workspace-event-time');
+    const readState = element('span', 'workspace-event-read-state');
+    details.append(meta, time, readState);
+    const actions = element('div', 'workspace-row-actions');
+    const locate = element('button', 'workspace-button', '定位设备');
+    locate.type = 'button';
+    locate.dataset.action = 'locate';
+    const read = element('button', 'workspace-text-button', '本会话已读');
+    read.type = 'button';
+    read.dataset.action = 'read';
+    locate.setAttribute('aria-describedby', title.id);
+    read.setAttribute('aria-describedby', title.id);
+    actions.append(locate, read);
+    node.append(heading, message, details, actions);
+    return { node, title, message, meta, status, time, readState, locate, read };
+  };
+
+  const renderEvents = (): void => {
+    const active = options.events.active;
+    const all = new Map(options.events.history.map(item => [item.id, item]));
+    for (const item of active) all.set(item.id, item);
+    const items = (eventFilter === 'active' ? [...active] : [...all.values()].filter(item => eventFilter !== 'unread' || !item.read))
+      .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAtMs - a.updatedAtMs || b.startedAtMs - a.startedAtMs || a.id.localeCompare(b.id));
+    const pages = Math.ceil(items.length / PAGE_SIZE);
+    eventPage = Math.max(0, Math.min(eventPage, pages - 1));
+    const pageItems = items.slice(eventPage * PAGE_SIZE, (eventPage + 1) * PAGE_SIZE);
+    const ids = new Set(pageItems.map(item => item.id));
+    for (const id of eventRows.keys()) if (!ids.has(id)) eventRows.delete(id);
+    const rows = pageItems.map(event => {
+      const row = eventRows.get(event.id) ?? createEventRow(event);
+      eventRows.set(event.id, row);
+      setText(row.title, event.title);
+      setText(row.message, event.message ?? '');
+      row.message.hidden = !event.message;
+      setText(row.meta, [KIND[event.kind], event.assetId,
+        event.affectedCount !== undefined ? `影响 ${event.affectedCount} 台设备` : '',
+        event.highestSeverity === 'alarm' && event.severity !== 'alarm' ? '最高告警' : ''].filter(Boolean).join(' · '));
+      const lifecycle = event.active ? '活动' : event.resolvedAtMs !== undefined
+        ? event.kind === 'incident' ? '已恢复' : '已结束' : '记录';
+      const severity = event.severity === 'alarm' ? '告警' : event.severity === 'warning' ? '预警' : '';
+      setText(row.status, [lifecycle, severity].filter(Boolean).join(' · '));
+      row.status.dataset.status = event.severity;
+      row.node.dataset.read = String(event.read);
+      row.node.dataset.active = String(event.active);
+      setText(row.readState, event.read ? '本会话已读' : '未读');
+      const date = new Date(event.updatedAtMs);
+      row.time.dateTime = date.toISOString();
+      setText(row.time, date.toLocaleTimeString('zh-CN', { hour12: false }));
+      row.time.title = `本会话更新时间：${date.toLocaleString('zh-CN', { hour12: false })}`;
+      row.locate.hidden = !event.assetId || !options.assets.has(event.assetId);
+      row.read.disabled = event.read;
+      return row.node;
+    });
+    reconcile($('#workspace-event-list'), rows);
+    const empty = $('#workspace-event-empty');
+    empty.hidden = items.length !== 0;
+    setText(empty, eventFilter === 'active' ? '暂无活动告警。可查看全部事件，了解本会话记录。'
+      : eventFilter === 'unread' ? '没有未读事件。已读标记仅在本会话有效。' : '本会话暂无事件记录。');
+    setText($('#workspace-active-count'), `当前活动 ${active.length} 条`);
+    setText($('#workspace-event-summary'), `${items.length} 条${eventFilter === 'unread' ? '未读' : ''}事件`);
+    setText($('#workspace-event-page'), `${items.length ? eventPage + 1 : 0} / ${pages}`);
+    $<HTMLButtonElement>('#workspace-event-prev').disabled = eventPage === 0;
+    $<HTMLButtonElement>('#workspace-event-next').disabled = eventPage + 1 >= pages;
+    for (const button of dialog!.querySelectorAll<HTMLButtonElement>('[data-event-filter]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.eventFilter === eventFilter));
+    }
+  };
+
+  const render = (pane: WorkspaceSection): void => {
+    if (pane === 'search') renderSearch();
+    else if (pane === 'bookmarks') renderBookmarks();
+    else if (pane === 'share') renderShare();
+    else renderEvents();
+  };
+  const showSection = (next: WorkspaceSection): void => {
+    if (section !== next) {
+      generation++;
+      cancelFrame();
+    }
+    section = next;
+    for (const button of dialog!.querySelectorAll<HTMLButtonElement>('[data-workspace-section]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.workspaceSection === section));
+    }
+    for (const pane of dialog!.querySelectorAll<HTMLElement>('[data-workspace-pane]')) pane.hidden = pane.dataset.workspacePane !== section;
+    $('#workspace-search-page').classList.toggle('workspace-page-label', section === 'search');
+    $('#workspace-event-page').classList.toggle('workspace-page-label', section === 'events');
+    $<HTMLButtonElement>('#workspace-share-copy').disabled = false;
+    setText($('#share-feedback'), '');
+    render(section);
+  };
+
+  const ensureDialog = (): HTMLDialogElement => {
+    if (dialog) return dialog;
+    dialog = document.createElement('dialog');
+    dialog.id = 'workspace-dialog';
+    dialog.setAttribute('aria-label', '空间工作台');
+    // Only static interface copy is HTML. Catalog names, events, links and notices use textContent/value.
+    dialog.innerHTML = `
+      <header class="workspace-header">
+        <div><p class="workspace-eyebrow">空间工具</p><h2>空间工作台</h2></div>
+        <button type="button" class="workspace-close" aria-label="关闭空间工作台"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </header>
+      <nav class="workspace-tabs" aria-label="工作台栏目">
+        <button type="button" id="workspace-tab-search" data-workspace-section="search" aria-controls="workspace-pane-search" aria-pressed="true">搜索设备</button>
+        <button type="button" id="workspace-tab-bookmarks" data-workspace-section="bookmarks" aria-controls="workspace-pane-bookmarks" aria-pressed="false">收藏视图</button>
+        <button type="button" id="workspace-tab-share" data-workspace-section="share" aria-controls="workspace-pane-share" aria-pressed="false">分享链接</button>
+        <button type="button" id="workspace-tab-events" data-workspace-section="events" aria-controls="workspace-pane-events" aria-pressed="false">会话事件</button>
+      </nav>
+      <section id="workspace-pane-search" class="workspace-pane workspace-search-pane" data-workspace-pane="search" aria-labelledby="workspace-tab-search">
+        <form class="workspace-search-form" role="search">
+          <label class="workspace-field workspace-query" for="asset-search"><span>搜索设备</span><input type="search" id="asset-search" placeholder="设备编号、名称、类型或房间" autocomplete="off" spellcheck="false" /></label>
+          <div class="workspace-filter-grid">
+            <label class="workspace-field" for="workspace-building"><span>搜索楼栋</span><select id="workspace-building"><option value="">全部楼栋</option></select></label>
+            <label class="workspace-field" for="workspace-floor"><span>搜索楼层</span><select id="workspace-floor"><option value="">全部楼层</option></select></label>
+            <label class="workspace-field" for="workspace-type"><span>设备类型</span><select id="workspace-type"><option value="">全部类型</option></select></label>
+            <label class="workspace-field" for="workspace-status"><span>设备状态</span><select id="workspace-status"><option value="">全部状态</option></select></label>
+          </div>
+        </form>
+        <div class="workspace-list-heading"><p id="workspace-search-summary" role="status" aria-live="polite" aria-atomic="true"></p><span>选择设备，进入三维位置</span></div>
+        <div class="workspace-list-scroll"><ul class="workspace-list" id="workspace-search-list" aria-label="设备搜索结果"></ul><p class="workspace-empty" id="workspace-search-empty" hidden>没有匹配的设备。试试设备编号、房间名称，或放宽筛选条件。</p></div>
+        <footer class="workspace-pagination" aria-label="搜索结果分页"><button type="button" class="workspace-button" id="workspace-search-prev">上一页</button><span id="workspace-search-page" class="workspace-page-label" aria-live="polite"></span><button type="button" class="workspace-button" id="workspace-search-next">下一页</button></footer>
+      </section>
+      <section id="workspace-pane-bookmarks" class="workspace-pane workspace-bookmark-pane" data-workspace-pane="bookmarks" aria-labelledby="workspace-tab-bookmarks" hidden>
+        <form class="workspace-bookmark-form"><label class="workspace-field" for="workspace-bookmark-name"><span>收藏名称</span><input type="text" id="workspace-bookmark-name" placeholder="例如：三层照明" maxlength="120" autocomplete="off" /></label><button type="submit" class="workspace-button workspace-primary" id="workspace-bookmark-add">收藏当前视图</button></form>
+        <div class="workspace-bookmark-info"><p id="bookmark-notice" role="status"></p><span id="workspace-bookmark-count"></span></div>
+        <div class="workspace-list-scroll"><ul class="workspace-list" id="workspace-bookmark-list" aria-label="已收藏的空间视图"></ul><p class="workspace-empty" id="workspace-bookmark-empty">把常用楼层、房间或设备视图收藏在这里，下次直接回到这个空间。</p></div>
+        <p class="workspace-feedback" id="workspace-bookmark-feedback" role="status" aria-live="polite">按当前视口恢复构图，不保存自由旋转后的精确镜头。</p>
+      </section>
+      <section id="workspace-pane-share" class="workspace-pane workspace-share-pane" data-workspace-pane="share" aria-labelledby="workspace-tab-share" hidden>
+        <div class="workspace-share-content"><h3>让链接指向这个空间</h3><p class="workspace-share-note">保留楼栋、楼层、房间或设备目标，以及视角、展开状态与场景时间。不包含实时设备状态，也不上传任何数据。</p><label class="workspace-field" for="workspace-share-link"><span>当前视图链接</span><input type="text" inputmode="url" id="workspace-share-link" readonly spellcheck="false" /></label><button type="button" class="workspace-button workspace-primary" id="workspace-share-copy">复制当前视图链接</button><p id="share-feedback" class="workspace-share-feedback" role="status" aria-live="polite"></p><p class="workspace-share-footnote">接收端按自己的屏幕构图；打开同一链接不代表设备状态相同。</p></div>
+      </section>
+      <section id="workspace-pane-events" class="workspace-pane workspace-events-pane" data-workspace-pane="events" aria-labelledby="workspace-tab-events" hidden>
+        <div class="workspace-event-toolbar"><div class="workspace-event-filters" role="group" aria-label="会话事件筛选"><button type="button" data-event-filter="active" aria-pressed="true">活动告警</button><button type="button" data-event-filter="all" aria-pressed="false">全部事件</button><button type="button" data-event-filter="unread" aria-pressed="false">未读</button></div><span id="workspace-active-count" aria-live="polite"></span></div>
+        <div class="workspace-event-note"><p>本会话已读不代表设备恢复或服务端确认。</p><span id="workspace-event-summary" role="status" aria-live="polite"></span></div>
+        <div class="workspace-list-scroll"><ul class="workspace-list" id="workspace-event-list" aria-label="会话事件列表"></ul><p class="workspace-empty" id="workspace-event-empty"></p></div>
+        <footer class="workspace-pagination" aria-label="会话事件分页"><button type="button" class="workspace-button" id="workspace-event-prev">上一页</button><span id="workspace-event-page" class="workspace-event-page-label" aria-live="polite"></span><button type="button" class="workspace-button" id="workspace-event-next">下一页</button></footer>
+      </section>`;
+    root.append(dialog);
+    search = new AssetSearch(options.assets.values());
+    const signal = listeners.signal;
+    for (const type of ['popstate', 'hashchange']) window.addEventListener(type, () => schedule('share'), { signal });
+    $('.workspace-close').addEventListener('click', () => close(), { signal });
+    dialog.addEventListener('cancel', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }, { signal });
+    dialog.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }, { capture: true, signal });
+    dialog.addEventListener('close', () => {
+      if (dialog?.open || !sessionOpen) return;
+      sessionOpen = false;
+      generation++;
+      cancelFrame();
+      restoreFocus();
+    }, { signal });
+    const tabs = [...dialog.querySelectorAll<HTMLButtonElement>('[data-workspace-section]')];
+    for (const [index, button] of tabs.entries()) {
+      button.addEventListener('click', () => showSection(button.dataset.workspaceSection as WorkspaceSection), { signal });
+      button.addEventListener('keydown', event => {
+        const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
+          : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+            : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : undefined;
+        if (next === undefined || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+        event.preventDefault();
+        tabs[next].focus();
+        showSection(tabs[next].dataset.workspaceSection as WorkspaceSection);
+      }, { signal });
+    }
+    for (const building of options.buildings) $<HTMLSelectElement>('#workspace-building').add(new Option(building.name, building.id));
+    for (const [type, label] of Object.entries(ASSET_TYPE_NAME)) $<HTMLSelectElement>('#workspace-type').add(new Option(label, type));
+    for (const [status, label] of Object.entries(STATUS)) $<HTMLSelectElement>('#workspace-status').add(new Option(label, status));
+    syncFloors();
+    const searchChanged = (): void => { searchPage = 0; renderSearch(); };
+    $<HTMLFormElement>('.workspace-search-form').addEventListener('submit', event => event.preventDefault(), { signal });
+    $('#asset-search').addEventListener('input', searchChanged, { signal });
+    $('#workspace-building').addEventListener('change', () => { syncFloors(); searchChanged(); }, { signal });
+    for (const id of ['#workspace-floor', '#workspace-type', '#workspace-status']) $(id).addEventListener('change', searchChanged, { signal });
+    $('#workspace-search-prev').addEventListener('click', () => { searchPage--; renderSearch(); $('#workspace-search-list').parentElement!.scrollTop = 0; }, { signal });
+    $('#workspace-search-next').addEventListener('click', () => { searchPage++; renderSearch(); $('#workspace-search-list').parentElement!.scrollTop = 0; }, { signal });
+    $('#workspace-search-list').addEventListener('click', event => {
+      const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-asset-id]') : null;
+      if (button?.dataset.assetId) navigate(() => options.locateAsset(button.dataset.assetId!));
+    }, { signal });
+    $<HTMLFormElement>('.workspace-bookmark-form').addEventListener('submit', event => {
+      event.preventDefault();
+      if (options.bookmarks.mode === 'quarantined') return;
+      const result = options.bookmarks.add(options.getView(), $<HTMLInputElement>('#workspace-bookmark-name').value);
+      renderBookmarks();
+      setText($('#workspace-bookmark-feedback'), result.ok ? '已收藏当前空间视图。' : result.reason ?? '无法收藏当前视图。');
+    }, { signal });
+    $('#workspace-bookmark-list').addEventListener('click', event => {
+      const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
+      const row = button?.closest<HTMLElement>('[data-bookmark-id]');
+      const item = options.bookmarks.items.find(item => item.id === row?.dataset.bookmarkId);
+      if (!item || !button || button.disabled) return;
+      if (button.dataset.action === 'restore') navigate(() => options.applyView(item.view), item.view.target.kind === 'asset');
+      else if (options.bookmarks.mode !== 'quarantined' && options.bookmarks.remove(item.id)) {
+        renderBookmarks();
+        setText($('#workspace-bookmark-feedback'), '已删除该收藏，不影响当前空间。');
+        $<HTMLButtonElement>('#workspace-bookmark-add').focus({ preventScroll: true });
+      }
+    }, { signal });
+    $('#workspace-share-copy').addEventListener('click', () => { void copyLink(); }, { signal });
+    for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-event-filter]')) {
+      button.addEventListener('click', () => {
+        eventFilter = button.dataset.eventFilter as EventFilter;
+        eventPage = 0;
+        renderEvents();
+        $('#workspace-event-list').parentElement!.scrollTop = 0;
+      }, { signal });
+    }
+    $('#workspace-event-prev').addEventListener('click', () => { eventPage--; renderEvents(); $('#workspace-event-list').parentElement!.scrollTop = 0; }, { signal });
+    $('#workspace-event-next').addEventListener('click', () => { eventPage++; renderEvents(); $('#workspace-event-list').parentElement!.scrollTop = 0; }, { signal });
+    $('#workspace-event-list').addEventListener('click', event => {
+      const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
+      const row = button?.closest<HTMLElement>('[data-event-id]');
+      const id = row?.dataset.eventId;
+      if (!id || !button || button.disabled) return;
+      if (button.dataset.action === 'read') options.events.markRead(id);
+      else {
+        const item = [...options.events.active, ...options.events.history].find(item => item.id === id);
+        if (item?.assetId && options.assets.has(item.assetId)) navigate(() => options.locateAsset(item.assetId!));
+      }
+    }, { signal });
+    disposers.push(options.onState(() => schedule('search')),
+      options.bookmarks.onChange(() => schedule('bookmarks')),
+      options.events.onChange(() => schedule('events')));
+    return dialog;
+  };
+
+  return {
+    open(next, opener) {
+      if (destroyed) return;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+      const coordinated = options.beforeOpen();
+      const modal = ensureDialog();
+      if (!modal.open) {
+        originalOpener = opener ?? active;
+        restoreTarget = visible(coordinated) ? coordinated : originalOpener;
+        generation++;
+        showSection(next);
+        modal.showModal();
+        sessionOpen = true;
+      } else showSection(next);
+      const target = next === 'search' ? '#asset-search' : next === 'bookmarks' ? '#workspace-bookmark-name'
+        : next === 'share' ? '#workspace-share-link' : '[data-event-filter][aria-pressed="true"]';
+      const primary = $(target);
+      (visible(primary) ? primary : $<HTMLButtonElement>(`#workspace-tab-${next}`)).focus({ preventScroll: true });
+    },
+    destroy() {
+      if (destroyed) return;
+      close();
+      destroyed = true;
+      generation++;
+      cancelFrame();
+      listeners.abort();
+      for (const dispose of disposers) dispose();
+      dialog?.remove();
+      dialog = undefined;
+      searchRows.clear();
+      bookmarkRows.clear();
+      eventRows.clear();
+    }
+  };
+}

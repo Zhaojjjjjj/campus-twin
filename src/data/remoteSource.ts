@@ -127,6 +127,36 @@ export class WsTwinSource extends RemoteSource {
 type RequestResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 interface PendingRequest { controller: AbortController; cancel(reason: string): void }
 
+// Bound actual streamed/decompressed snapshot bytes before decoding or JSON.parse,
+// regardless of missing/incorrect Content-Length. Commands never parse a response body.
+const MAX_REST_SNAPSHOT_BYTES = 2 * 1024 * 1024; // 2 MiB per snapshot, not characters.
+class SnapshotBodyError extends Error {}
+
+async function readRestSnapshot(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.body) throw new SnapshotBodyError('REST 快照响应体为空');
+  let receivedBytes = 0;
+  const limited = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (chunk.byteLength > MAX_REST_SNAPSHOT_BYTES - receivedBytes) {
+        throw new SnapshotBodyError('REST 快照响应体超过 2 MiB 上限');
+      }
+      receivedBytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    }
+  }), { signal }); // Also cancel a locked body when a custom fetch ignores AbortSignal.
+  const reader = limited.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally { reader.releaseLock(); }
+  return JSON.parse(text + decoder.decode()) as unknown;
+}
+
 export class RestTwinSource extends RemoteSource {
   readonly label: string;
   private active = false;
@@ -172,7 +202,7 @@ export class RestTwinSource extends RemoteSource {
   }
   private current(generation: number): boolean { return this.active && generation === this.generation; }
   /** Abort settles our result even when a custom fetch/body reader ignores AbortSignal. */
-  private request<T>(url: string, init: RequestInit, read: ((response: Response) => Promise<T>) | null, generation: number): Promise<RequestResult<T>> {
+  private request<T>(url: string, init: RequestInit, read: ((response: Response, signal: AbortSignal) => Promise<T>) | null, generation: number): Promise<RequestResult<T>> {
     return new Promise(resolve => {
       const controller = new AbortController();
       let settled = false;
@@ -194,10 +224,10 @@ export class RestTwinSource extends RemoteSource {
         try {
           if (settled || !this.current(generation)) return { ok: false, reason: '数据源已停止，结果未确认' };
           if (!response.ok) return { ok: false, reason: `HTTP ${response.status}，结果未确认` };
-          return { ok: true, value: read ? await read(response) : undefined as T };
-        } catch {
+          return { ok: true, value: read ? await read(response, controller.signal) : undefined as T };
+        } catch (error) {
           controller.abort();
-          return { ok: false, reason: '响应内容无效，结果未确认' };
+          return { ok: false, reason: error instanceof SnapshotBodyError ? error.message : '响应内容无效，结果未确认' };
         } finally {
           // Headers-only commands, errors and late responses must not leave a streaming body behind.
           // Keep the request tracked (and its timeout active) until cancellation completes.
@@ -212,14 +242,17 @@ export class RestTwinSource extends RemoteSource {
   }
   private async poll(generation: number): Promise<void> {
     try {
-      const result = await this.request(`${this.baseUrl}/snapshot`, {}, response => response.json() as Promise<unknown>, generation);
+      const result = await this.request(`${this.baseUrl}/snapshot`, {}, readRestSnapshot, generation);
       if (!this.current(generation)) return;
       if (!result.ok) this.reject(result.reason);
       else {
-        const snapshot = validateSnapshot(result.value);
+        let invalidCount = 0;
+        let invalidReason = '';
+        const snapshot = validateSnapshot(result.value, reason => { invalidCount++; invalidReason ||= reason; });
         if (!snapshot.ok) this.reject(snapshot.reason);
         else {
-          let valid = true;
+          let valid = invalidCount === 0;
+          if (!valid) this.reject(`快照中 ${invalidCount} 条记录无效：${invalidReason}`);
           for (const event of snapshot.value) {
             if (!this.current(generation)) return;
             if (!this.deliver(event)) valid = false;

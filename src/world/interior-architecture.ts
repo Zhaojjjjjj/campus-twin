@@ -146,14 +146,14 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   };
   rail(coreX+.32,top+rise+.94,start+.5*run/steps,top+steps*rise+.94,start+(steps-.5)*run/steps);
   rail(coreX+5.48,top+(steps+1)*rise+.94,start+(steps-.5)*run/steps,top+steps*2*rise+.94,start+.5*run/steps);
-  const shaftDoors: { setOpening(k: number): void; pickId: string }[] = [], shaftStops: {x:number;z:number}[] = [];
+  const shaftDoors: { setOpening(k: number): void; pickId: string; object: THREE.Group }[] = [], shaftStops: {x:number;z:number}[] = [];
   for (const [i,z] of [b.d*0.16,b.d*0.16+2.7].entries()) {
     const x0=coreX+3.2,x1=coreX+6.2;
     wall(x0,z-1.35,x1,z-1.35);wall(x0,z+1.35,x1,z+1.35);wall(x1,z-1.35,x1,z+1.35);
     wall(x0,z-1.35,x0,z-0.64);wall(x0,z+0.64,x0,z+1.35);
     const door=makeShaftDoor(1.1,2.2);door.group.position.set(x0+0.1,top,z);door.group.rotation.y=-Math.PI/2;
     const pickId=`${b.id}-EL${i+1}`;door.group.userData.pick={kind:'asset',id:pickId};group.add(door.group);
-    shaftDoors.push({setOpening:door.setOpening,pickId});shaftStops.push({x:x0+1.5,z});
+    shaftDoors.push({setOpening:door.setOpening,pickId,object:door.group});shaftStops.push({x:x0+1.5,z});
     block(fixed,'accent',x0-0.02,top+2.36,z,0.04,0.15,0.62);
   }
   for (const mesh of fixed.build(k=>materials[k]??MAT.white)) { mesh.name=mesh.name==='trim'?'floor-edge-trim':`interior-fixed-${mesh.name}`;mesh.castShadow=true;mesh.receiveShadow=true;group.add(mesh); }

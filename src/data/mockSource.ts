@@ -4,6 +4,7 @@
  * 事件结构与其余远程数据源完全一致，方便日后无缝切换。
  */
 import { store } from './store';
+import type { StateEventContext } from './events';
 import type {
   AssetInfo,
   AssetState,
@@ -16,9 +17,13 @@ import type {
 } from './types';
 import { validateCommand } from './validation';
 
-interface SelfTest {
-  untilMs: number;
+interface StatusRestore {
   previous: AssetState['status'];
+  statusRevision: number;
+}
+
+interface SelfTest extends StatusRestore {
+  untilMs: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -56,6 +61,7 @@ export class MockTwinSource implements TwinSource {
   private desks: AssetInfo[] = [];
   private sensors: AssetInfo[] = [];
   private alarmUntil = 0;
+  private drillPrevious = new Map<string, StatusRestore>();
   private tickN = 0;
 
   get health(): SourceHealth { return { ...this.healthState }; }
@@ -145,6 +151,7 @@ export class MockTwinSource implements TwinSource {
         break;
       }
       case 'elevator.call': {
+        if (this.alarmUntil) return { status: 'failed', reason: '消防演练期间电梯保持返回1层，暂不接受手动召唤' };
         const sim = this.elevators.find((e) => e.id === c.id);
         if (!sim) return { status: 'failed', reason: '模拟电梯尚未初始化' };
         const ty = sim.baseY + (c.floor - 1) * sim.floorH;
@@ -162,9 +169,9 @@ export class MockTwinSource implements TwinSource {
       case 'smoke.test': {
         const old = this.selfTests.get(c.id);
         if (old?.timer !== null && old?.timer !== undefined) clearTimeout(old.timer);
-        const selfTest: SelfTest = { untilMs: Date.now() + 5000, previous: old?.previous ?? store.getState(c.id)?.status ?? 'online', timer: null };
+        const selfTest: SelfTest = { ...this.captureRestore(c.id, old), untilMs: Date.now() + 5000, timer: null };
         this.selfTests.set(c.id, selfTest);
-        this.write(c.id, { status: 'alarm' });
+        this.write(c.id, { status: 'alarm' }, 'mock-test');
         this.log(`${c.id} 烟感自检触发`);
         this.resumeSelfTest(c.id, selfTest);
         break;
@@ -188,23 +195,24 @@ export class MockTwinSource implements TwinSource {
       // 疏散指示灯进入报警态
       for (const [id, info] of store.assets) {
         if (info.type === 'exitSign' || info.type === 'alarmPoint') {
-          this.write(id, { status: 'alarm' });
+          this.drillPrevious.set(id, this.captureRestore(id, this.drillPrevious.get(id)));
+          this.write(id, { status: 'alarm' }, 'mock-drill');
         }
       }
       // 电梯立即返回 1 层
       for (const sim of this.elevators) {
         sim.targetY = sim.baseY;
-        if (Math.abs(sim.y - sim.baseY) > 0.05) sim.status = 'moving';
+        // Finish closing at the current landing before starting the recall trip.
+        if (sim.status === 'doors') sim.phase = Math.max(sim.phase, DOOR_TIME + HOLD_TIME);
+        else if (Math.abs(sim.y - sim.baseY) > 0.05) sim.status = 'moving';
+        this.emitElevator(sim);
       }
     } else {
       this.alarmUntil = 0;
       this.cb?.({ kind: 'alarm', on: false, context: 'mock-drill' });
-      this.log('消防演练结束，设备恢复正常');
-      for (const [id, info] of store.assets) {
-        if (info.type === 'exitSign' || info.type === 'alarmPoint') {
-          this.write(id, { status: 'online' });
-        }
-      }
+      this.log('消防演练结束，已还原演练前状态');
+      for (const [id, restore] of this.drillPrevious) this.restoreStatus(id, restore, 'mock-drill');
+      this.drillPrevious.clear();
     }
     return { status: 'simulated' };
   }
@@ -219,11 +227,26 @@ export class MockTwinSource implements TwinSource {
   }
 
   /** The mock is the producer of this simulated timestamp; the store never fabricates it. */
-  private write(id: string, patch: Partial<AssetState>): void {
+  private write(id: string, patch: Partial<AssetState>, context?: StateEventContext): void {
     if (!this.running) return;
     const generation = this.generation;
-    store.setState(id, { ...patch, ts: Math.floor(Date.now() / 1000) });
+    store.setState(id, { ...patch, ts: Math.floor(Date.now() / 1000) }, context);
     if (this.running && generation === this.generation) this.setHealth('connected', true);
+  }
+
+  private captureRestore(id: string, old?: StatusRestore): StatusRestore {
+    const revision = store.getStatusRevision(id);
+    return {
+      previous: old?.statusRevision === revision ? old.previous : store.getState(id)?.status ?? 'unknown',
+      // Capture our expected commit before write(): a callback can write another status synchronously.
+      statusRevision: revision + 1
+    };
+  }
+
+  private restoreStatus(id: string, restore: StatusRestore, context: StateEventContext): void {
+    if (store.getStatusRevision(id) === restore.statusRevision && store.getState(id)?.status === 'alarm') {
+      this.write(id, { status: restore.previous }, context);
+    }
   }
 
   private resumeSelfTest(id: string, selfTest: SelfTest): void {
@@ -232,7 +255,9 @@ export class MockTwinSource implements TwinSource {
     const finish = () => {
       if (!this.running || generation !== this.generation || this.selfTests.get(id) !== selfTest) return;
       this.selfTests.delete(id);
-      if (store.getState(id)?.status === 'alarm') this.write(id, { status: selfTest.previous });
+      this.restoreStatus(id, selfTest, 'mock-test');
+      const info = store.assets.get(id);
+      if (info) store.events.observeTest(info, false);
     };
     const remaining = selfTest.untilMs - Date.now();
     if (remaining <= 0) finish();
@@ -347,7 +372,7 @@ export class MockTwinSource implements TwinSource {
         const dir = Math.sign(e.targetY - e.y);
         e.y += dir * SPEED;
         e.loadPct = Math.min(80, e.loadPct + 10);
-        if ((dir > 0 && e.y >= e.targetY) || (dir < 0 && e.y <= e.targetY)) {
+        if (dir === 0 || (dir > 0 && e.y >= e.targetY) || (dir < 0 && e.y <= e.targetY)) {
           e.y = e.targetY;
           e.status = 'doors';
           e.phase = 0;
@@ -362,11 +387,11 @@ export class MockTwinSource implements TwinSource {
           e.door = Math.max(0, 1 - (e.phase - half - HOLD_TIME) / (half * 0.8));
         else {
           e.door = 0;
-          e.status = 'idle';
+          e.status = Math.abs(e.targetY - e.y) > 0.05 ? 'moving' : 'idle';
           e.loadPct = 0;
         }
         this.emitElevator(e);
-      } else if (!store.alarmActive && Math.random() < 0.06) {
+      } else if (!this.alarmUntil && !store.alarmActive && Math.random() < 0.06) {
         // 随机召唤
         const target = 1 + Math.floor(Math.random() * e.floors);
         const ty = e.baseY + (target - 1) * e.floorH;

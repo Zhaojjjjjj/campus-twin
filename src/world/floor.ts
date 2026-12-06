@@ -15,7 +15,7 @@ export interface InstPick { mesh: THREE.Object3D; resolve: (i: number) => string
 export interface FloorBuild {
   group: THREE.Group; interior: THREE.Group;
   assets: { info: AssetInfo; handle?: PropHandle }[]; instPicks: InstPick[];
-  shaftDoors: { setOpening(k: number): void; pickId: string }[];
+  shaftDoors: { setOpening(k: number): void; pickId: string; object: THREE.Group }[];
   shaftStops: { x: number; z: number }[];
   setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
   setRoomLabelsVisible(visible: boolean): void;

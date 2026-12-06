@@ -104,14 +104,15 @@ export function validateTwinEvent(input: unknown, internalContext = false): Vali
   }
 }
 
-export function validateSnapshot(input: unknown): Validation<Array<{ kind: 'state'; id: string; state: Partial<AssetState> }>> {
+/** Reject the envelope as a whole, but quarantine individual records without losing their valid peers. */
+export function validateSnapshot(input: unknown, onInvalid?: (reason: string) => void): Validation<Array<{ kind: 'state'; id: string; state: Partial<AssetState> }>> {
   if (!isRecord(input) || !isRecord(input.states)) return fail('快照 states 必须是对象');
   const entries = Object.entries(input.states);
   if (entries.length > 20000) return fail('快照资产数量超过上限');
   const events: Array<{ kind: 'state'; id: string; state: Partial<AssetState> }> = [];
   for (const [id, state] of entries) {
     const event = validateTwinEvent({ kind: 'state', id, state });
-    if (!event.ok) return event;
+    if (!event.ok) { onInvalid?.(event.reason); continue; }
     if (event.value.kind === 'state') events.push(event.value);
   }
   return good(events);

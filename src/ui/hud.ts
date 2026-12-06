@@ -1,6 +1,7 @@
 /** Architectural workbench: spatial navigation, projected labels, scene tools and device details. */
 import { CAMPUS } from '../config/campus';
 import { floorLabel, type SourceHealth } from '../data/types';
+import type { SessionEvent } from '../data/events';
 import { escapeHtml, tooltipContent } from './html';
 import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
 import { FLOOR_PROGRAMS, createInteriorPlan } from '../world/interior-plan';
@@ -19,6 +20,7 @@ export interface HudCallbacks {
   onReset?(): void;
   /** Camera-distance multiplier: below 1 zooms in, above 1 zooms out. */
   onZoom?(factor: number): void;
+  onWorkspace?(section: 'search' | 'bookmarks' | 'events'): void;
 }
 
 export interface HudBldItem {
@@ -36,6 +38,7 @@ export interface Hud {
   tooltip(html: string | null, x?: number, y?: number): void;
   alarm(on: boolean): void;
   pushLog(text: string): void;
+  updateEvent(record: SessionEvent, insert: boolean): void;
   setClock(text: string): void;
   setSource(label: string, health?: SourceHealth): void;
   setFps(n: number): void;
@@ -44,6 +47,9 @@ export interface Hud {
   setView(view: 'perspective' | 'top'): void;
   setExploded(on: boolean): void;
   setRoom(id: string): void;
+  notice(text?: string): void;
+  prepareWorkspace(): HTMLElement | undefined;
+  setEventSummary(active: number, unread: number): void;
 }
 
 type Mode = 'campus' | 'building' | 'floor';
@@ -79,6 +85,10 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     <aside class="space-nav panel left" id="space-nav" aria-label="空间导航">
       <div class="nav-head"><h2>空间导航</h2><button type="button" class="icon-btn nav-close-button" id="btn-nav-close" aria-label="关闭空间导航" hidden>${icon('close')}</button></div>
       <div class="campus-summary" aria-label="园区模型规模"><span><b id="building-count">${CAMPUS.buildings.length}</b> 栋建筑</span><span><b id="floor-count">${CAMPUS.buildings.reduce((sum, b) => sum + b.floors, 0)}</b> 层</span><span><b>${areaHa}</b> ha</span></div>
+      <div class="workspace-entry" role="group" aria-label="工作台工具"${cb.onWorkspace ? '' : ' hidden'}>
+        <button type="button" class="workspace-launch" id="btn-search" aria-label="搜索设备" aria-haspopup="dialog" aria-controls="workspace-dialog">${icon('pin')}<span>搜索设备</span><kbd>/</kbd></button>
+        <div class="workspace-entry-secondary"><button type="button" id="btn-bookmarks" aria-haspopup="dialog" aria-controls="workspace-dialog">收藏与分享</button><button type="button" id="btn-events" aria-haspopup="dialog" aria-controls="workspace-dialog">会话事件 <span id="event-count" aria-label="活动告警数量">0</span></button></div>
+      </div>
       <section class="building-section" aria-labelledby="building-section-title">
         <h3 class="section-title" id="building-section-title">园区建筑</h3>
         <div id="bld-list" class="building-list" aria-busy="true"><p class="empty-state" role="status">正在读取楼栋…</p></div>
@@ -127,6 +137,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       <input id="time-slider" aria-label="场景时间" aria-valuetext="10:00" type="range" min="0" max="24" step="0.1" value="10" />
       <div class="time-presets"><button type="button" id="btn-day" class="preset-button active" aria-label="日间" aria-pressed="true">${icon('sun')}<span>日间</span></button><button type="button" id="btn-night" class="preset-button" aria-label="夜景" aria-pressed="false">${icon('moon')}<span>夜景</span></button></div>
     </div>
+    <div class="navigation-notice" id="navigation-notice" role="status" hidden><span></span><button type="button" class="icon-btn" aria-label="关闭空间提示">${icon('close')}</button></div>
     <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
     <div class="tooltip tool-hint" id="tool-hint" role="tooltip" hidden></div>
     <footer class="statusbar"><span class="status-note">米制模型 · 空间浏览</span><span class="help">拖动旋转 · 滚轮缩放 · 单击选择 · Esc 返回上级</span><span class="fps" id="fps">— FPS</span></footer>
@@ -400,7 +411,48 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     syncSceneBounds();
   };
 
+  $('btn-search').addEventListener('click', () => cb.onWorkspace?.('search'));
+  $('btn-bookmarks').addEventListener('click', () => cb.onWorkspace?.('bookmarks'));
+  $('btn-events').addEventListener('click', () => cb.onWorkspace?.('events'));
+  $('navigation-notice').querySelector('button')!.addEventListener('click', () => { $('navigation-notice').hidden = true; });
+  const writeLog = (row: HTMLElement, text: string, timestamp: number): void => {
+    const now = new Date(timestamp);
+    const time = row.querySelector('time')!;
+    time.dateTime = now.toISOString();
+    time.textContent = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+    row.querySelector('.log-text')!.textContent = text;
+  };
+  const appendLog = (text: string, timestamp = Date.now(), eventId?: string): HTMLElement => {
+    const before = capturePositions(ticker);
+    ticker.querySelector('.empty-state')?.remove();
+    const row = document.createElement('div');
+    row.className = 'log-row';
+    if (eventId) row.dataset.eventId = eventId;
+    const message = document.createElement('span');
+    message.className = 'log-text';
+    row.append(document.createElement('time'), message);
+    writeLog(row, text, timestamp);
+    ticker.prepend(row);
+    while (ticker.children.length > 3) ticker.lastElementChild?.remove();
+    animateListInsert(ticker, row, before);
+    return row;
+  };
   const hud: Hud = {
+    prepareWorkspace() {
+      toolbarHints.hide();
+      tip.hidden = true;
+      setNavOpen(false);
+      return narrow ? navOpenButton : undefined;
+    },
+    setEventSummary(active, unread) {
+      $('event-count').textContent = String(active);
+      $('btn-events').setAttribute('aria-label', `会话事件，${active}项活动，${unread}项未读`);
+    },
+    notice(text) {
+      const notice = $('navigation-notice');
+      notice.querySelector('span')!.textContent = text ?? '';
+      notice.hidden = !text;
+    },
     setRoom(id) { roomSelect.value = id; },
     setBuildings(items) {
       bldItems = items.map((item) => ({ ...item }));
@@ -489,22 +541,15 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       banner.querySelector('strong')!.textContent = sourceIsMock ? '消防演练进行中' : '远端报警上报';
       syncSceneBounds();
     },
-    pushLog(text) {
-      const before = capturePositions(ticker);
-      ticker.querySelector('.empty-state')?.remove();
-      const row = document.createElement('div');
-      row.className = 'log-row';
-      const now = new Date();
-      const time = document.createElement('time');
-      time.dateTime = now.toISOString();
-      time.textContent = [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
-      const message = document.createElement('span');
-      message.className = 'log-text';
-      message.textContent = text;
-      row.append(time, message);
-      ticker.prepend(row);
-      while (ticker.children.length > 3) ticker.lastElementChild?.remove();
-      animateListInsert(ticker, row, before);
+    pushLog(text) { appendLog(text); },
+    updateEvent(record, insert) {
+      let row = [...ticker.querySelectorAll<HTMLElement>('.log-row')].find(item => item.dataset.eventId === record.id);
+      if (row) writeLog(row, record.title, record.updatedAtMs);
+      else if (insert) row = appendLog(record.title, record.updatedAtMs, record.id);
+      if (row) {
+        row.dataset.read = String(record.read);
+        row.dataset.active = String(record.active);
+      }
     },
     setClock(text) {
       syncClock(text);

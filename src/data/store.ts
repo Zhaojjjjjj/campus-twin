@@ -7,6 +7,7 @@ import {
   DiagnosticReporter, validateAssetPatch, validateCommand, validateElevatorAsset,
   validateStatePatch, validateTwinEvent
 } from './validation';
+import { SessionEvents, type StateEventContext } from './events';
 
 type StateCb = (s: AssetState) => void;
 type AnyCb = (id: string, s: AssetState) => void;
@@ -17,6 +18,7 @@ type FreshnessCb = (id: string, freshness: AssetFreshness) => void;
 class TwinStore {
   readonly assets = new Map<string, AssetInfo>();
   readonly states = new Map<string, AssetState>();
+  readonly events = new SessionEvents(this.assets);
   readonly elevatorTel = new Map<string, ElevatorTelemetry>();
   alarmActive = false;
   drillActive = false;
@@ -37,8 +39,10 @@ class TwinStore {
   private commandSubs = new Set<(id: string) => void>();
   private pendingCommands = new Map<string, { cancel(): void }>();
   private freshness = new Map<string, AssetFreshness>();
+  // One revision per registered asset, not a write history. Same-value status writes still take ownership.
+  private statusRevisions = new Map<string, number>();
   private staleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private diagnostics = new DiagnosticReporter(text => this.logSubs.forEach(cb => cb(text)));
+  private diagnostics = new DiagnosticReporter(text => this.publishLog(text));
 
   /** A stale callback remains harmless even if an older source cannot unsubscribe. */
   bindSource(src: TwinSource): void {
@@ -127,7 +131,10 @@ class TwinStore {
 
   getState(id: string): AssetState | undefined { return this.states.get(id); }
 
-  setState(id: string, input: Partial<AssetState>): boolean {
+  /** Internal restoration guard; partial telemetry is not a new status owner. */
+  getStatusRevision(id: string): number { return this.statusRevisions.get(id) ?? 0; }
+
+  setState(id: string, input: Partial<AssetState>, context?: StateEventContext): boolean {
     const info = this.assets.get(id);
     const parsed = validateStatePatch(input, true);
     if (!info || !parsed.ok) {
@@ -136,8 +143,13 @@ class TwinStore {
     }
     const checked = validateAssetPatch(info, parsed.value);
     if (!checked.ok) { this.diagnostics.report(checked.reason); return false; }
-    const next: AssetState = { ...(this.states.get(id) ?? { status: 'unknown' }), ...checked.value };
+    const previousState = this.states.get(id);
+    const next: AssetState = { ...(previousState ?? { status: 'unknown' }), ...checked.value };
     this.states.set(id, next);
+    // Commit before callbacks so a reentrant explicit status write supersedes this one.
+    if (checked.value.status !== undefined) this.statusRevisions.set(id, this.getStatusRevision(id) + 1);
+    const generation = this.sourceGeneration;
+    const statusRevision = this.getStatusRevision(id);
     const previous = this.freshness.get(id);
     const meta: AssetFreshness = {
       synced: true, stale: false, receivedAtMs: Date.now(),
@@ -149,6 +161,11 @@ class TwinStore {
     this.listeners.get(id)?.forEach(cb => cb(next));
     this.anySubs.forEach(cb => cb(id, next));
     this.freshnessSubs.forEach(cb => cb(id, { ...meta }));
+    // Metrics-only callbacks inherit this status; only a newer explicit status or source supersedes it.
+    // A merged status is not new recovery evidence when the accepted patch omitted it.
+    if (generation === this.sourceGeneration && statusRevision === this.getStatusRevision(id) && checked.value.status !== undefined) {
+      this.events.observeState(info, previousState, next, context);
+    }
     return true;
   }
 
@@ -176,6 +193,7 @@ class TwinStore {
         });
       }
       case 'alarm': {
+        const generation = this.sourceGeneration;
         if (e.context === 'mock-drill') this.drillActive = e.on;
         else this.sourceAlarmActive = e.on;
         const on = this.drillActive || this.sourceAlarmActive;
@@ -183,11 +201,19 @@ class TwinStore {
           this.alarmActive = on;
           this.alarmSubs.forEach(cb => cb(on));
         }
+        if (generation === this.sourceGeneration && (e.context === 'mock-drill' ? this.drillActive : this.sourceAlarmActive) === e.on) {
+          this.events.observeAlarm(e.on, e.context);
+        }
         break;
       }
-      case 'log': this.logSubs.forEach(cb => cb(e.text)); break;
+      case 'log': this.publishLog(e.text); break;
     }
     return true;
+  }
+
+  private publishLog(text: string): void {
+    this.events.addLog(text);
+    this.logSubs.forEach(cb => cb(text));
   }
 
   private clearSourceState(): void {
