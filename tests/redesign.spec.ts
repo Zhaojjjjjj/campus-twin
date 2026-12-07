@@ -52,19 +52,32 @@ test('四个屏幕空间楼栋标签可进入楼栋、楼层和返回园区', as
 
 test('建筑保留米制参数，使用窗格而不是整层条纹', async ({ page }) => {
   await ready(page);
-  const models = await page.evaluate(() => (window.__twin.buildings ?? []).map(b => {
-    let panes = 0;
-    b.group.traverse(o => {
-      const mesh = o as typeof o & { isInstancedMesh?: boolean; count?: number };
-      if (mesh.isInstancedMesh && mesh.name.startsWith('facade-window')) panes += mesh.count ?? 0;
-    });
-    return { id: b.cfg.id, w: b.cfg.w, d: b.cfg.d, floors: b.floors.length, panes };
-  }));
-  expect(models).toHaveLength(4);
-  expect(models.map(m => [m.id, m.w, m.d, m.floors])).toEqual([
-    ['A', 44, 24, 8], ['B', 36, 28, 4], ['C', 32, 22, 6], ['D', 48, 28, 2]
+  const result = await page.evaluate(async () => {
+    const moduleUrl = '/src/config/campus.ts';
+    const { CAMPUS } = await import(moduleUrl);
+    return { width: CAMPUS.width, depth: CAMPUS.depth, models: (window.__twin.buildings ?? []).map(b => {
+      let panes = 0;
+      b.group.traverse(o => {
+        const mesh = o as typeof o & { isInstancedMesh?: boolean; count?: number };
+        if (mesh.isInstancedMesh && mesh.name.startsWith('facade-window')) panes += mesh.count ?? 0;
+      });
+      return { id: b.cfg.id, x: b.cfg.x, z: b.cfg.z, w: b.cfg.w, d: b.cfg.d,
+        floors: b.floors.length, floorH: b.cfg.floorH, panes,
+        position: b.group.position.toArray(), rotation: b.group.rotation.toArray(), scale: b.group.scale.toArray() };
+    }) };
+  });
+  expect([result.width, result.depth]).toEqual([240, 180]);
+  expect(result.models).toHaveLength(4);
+  expect(result.models.map(m => [m.id, m.x, m.z, m.w, m.d, m.floors, m.floorH])).toEqual([
+    ['A', -52, -26, 44, 24, 8, 3.8], ['B', 38, -44, 36, 28, 4, 4.6],
+    ['C', 30, 32, 32, 22, 6, 3.6], ['D', -46, 44, 48, 28, 2, 5.2]
   ]);
-  models.forEach(m => expect(m.panes).toBeGreaterThan(50));
+  result.models.forEach(m => {
+    expect(m.panes).toBeGreaterThan(50);
+    expect(m.position).toEqual([m.x, 0, m.z]);
+    expect(m.rotation).toEqual([0, 0, 0, 'XYZ']);
+    expect(m.scale).toEqual([1, 1, 1]);
+  });
 });
 
 test('进入3F后照明开关同步修改当前楼层的三维灯具', async ({ page }) => {
@@ -198,20 +211,46 @@ test('夜景标题与实际场景背景保持可读对比', async ({ page }) => 
   expect(contrast).toBeGreaterThanOrEqual(4.5);
 });
 
-test('窄屏总览的园区边界完整位于画布内', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await ready(page);
-  const outside = await page.evaluate(() => {
-    const t = window.__twin as typeof window.__twin & { resetView(duration: number): void };
-    t.resetView(0);
-    const engine = t.engine!;
-    engine.scene.updateMatrixWorld(true);
-    let outside = 0;
-    for (const x of [-121.5, 121.5]) for (const z of [-91.5, 91.5]) {
-      const point = engine.controls.target.clone().set(x, -1.3, z).project(engine.camera);
-      if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1) outside++;
-    }
-    return outside;
-  });
-  expect(outside).toBe(0);
-});
+for (const [width, height] of [[1440, 960], [820, 960], [390, 844], [812, 375]]) {
+  for (const view of ['透视', '俯视']) {
+    test(`${width}×${height}${view}总览和楼栋返回后边界完整位于画布内`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await ready(page);
+      await page.getByRole('button', { name: view, exact: true }).click();
+      const outside = () => page.evaluate(async () => {
+        const t = window.__twin;
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const engine = t.engine!;
+        engine.scene.updateMatrixWorld(true);
+        engine.camera.updateMatrixWorld(true);
+        const points = [];
+        for (const x of [-121.5, 121.5]) for (const z of [-91.5, 91.5]) points.push([x, -1.3, z]);
+        for (const { cfg: b } of t.buildings!) for (const x of [b.x - b.w / 2 - 1, b.x + b.w / 2 + 1]) {
+          for (const z of [b.z - b.d / 2 - 1, b.z + b.d / 2 + 1]) points.push([x, b.floors * b.floorH + 5, z]);
+        }
+        return points.map(([x, y, z]) => engine.controls.target.clone().set(x, y, z).project(engine.camera))
+          .filter(p => ![p.x, p.y, p.z].every(Number.isFinite) || Math.abs(p.x) > 1 || Math.abs(p.y) > 1 || Math.abs(p.z) > 1)
+          .map(p => p.toArray());
+      });
+      const expectOverview = async (expectedView: string) => {
+        await expect(page.locator('#ui')).toHaveAttribute('data-mode', 'campus');
+        await expect(page.getByRole('button', { name: expectedView, exact: true })).toHaveAttribute('aria-pressed', 'true');
+        await expect.poll(outside).toEqual([]);
+        const vertical = () => page.evaluate(() => {
+          const { camera, controls } = window.__twin.engine!;
+          return camera.position.clone().sub(controls.target).normalize().y;
+        });
+        if (expectedView === '俯视') await expect.poll(vertical).toBeGreaterThan(0.99);
+        else await expect.poll(vertical).toBeLessThan(0.9);
+      };
+      await expectOverview(view);
+      await page.locator('[data-map-building="A"]').click();
+      await expect(page.locator('#ui')).toHaveAttribute('data-mode', 'building');
+      await page.getByRole('button', { name: '园区总览', exact: true }).click();
+      await expectOverview(view);
+      await page.getByRole('button', { name: '重置视角', exact: true }).click();
+      await expectOverview('透视');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+  }
+}

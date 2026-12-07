@@ -36,6 +36,11 @@ export function buildCampus(): CampusBuild {
   const group = new THREE.Group();
   group.name = 'campus-landscape';
   const W = CAMPUS.width, D = CAMPUS.depth;
+  const promenadeX = -7;
+  const promenade: Rect = { x: promenadeX, z: 0, w: 4.8, d: D - 32 };
+  const crossPath: Rect = { x: 0, z: 3.5, w: W - 44, d: 4.2 };
+  const parking: Rect = { x: W / 2 - 30, z: -23, w: 16, d: 44 };
+  const entrance: Rect = { x: promenadeX, z: D / 2 - 4, w: 11.8, d: 8 };
   const ivory = mat(0xece8da);
   const stone = mat(0xded8c6);
   const paving = mat(0xe5e0d2);
@@ -124,25 +129,42 @@ export function buildCampus(): CampusBuild {
   }
   // 主入口的过街条纹位于沥青上，步道不再覆盖整条车道。
   for (let i = 0; i < 6; i++) box(0.44, 0.008, 5.4, -9.25 + i * 0.9, 0.063, 79, 'marking');
-  surface(4.8, 8, -7, 86, paving, 0.075);
-  surface(4.8, 2.2, -7, 75, paving, 0.075);
+  const arrival: Rect = { ...entrance, w: entrance.w + 0.3 * 2 };
+  surface(arrival.w, arrival.d, arrival.x, arrival.z, stone, 0.03).name = 'landscape-entry-arrival';
+  excluded.push(arrival);
+  surface(promenade.w, entrance.d, entrance.x, entrance.z, paving, 0.075).name = 'landscape-entry-walk';
+  surface(promenade.w, 2.2, promenadeX, 75, paving, 0.075).name = 'landscape-entry-inner';
 
   // 建筑前场与通道。所有构件都避开楼栋实际占地。
   const buildingPads: Rect[] = CAMPUS.buildings.map(b => ({ x: b.x, z: b.z, w: b.w + 8, d: b.d + 8 }));
   buildingPads.forEach(p => { surface(p.w, p.d, p.x, p.z, paving, 0.03); excluded.push(p); });
-  const promenadeX = -7;
-  const paths: Rect[] = [
-    { x: promenadeX, z: 0, w: 4.8, d: D - 32 },
-    { x: 0, z: 3.5, w: W - 44, d: 4.2 }
+  const paths: (Rect & { name: string })[] = [
+    { ...promenade, name: 'landscape-promenade' },
+    { ...crossPath, name: 'landscape-cross-path' }
   ];
   for (const b of CAMPUS.buildings) {
     const front = b.z + b.d / 2 + 4;
-    const end = b.z < 0 ? 3.5 : roadD / 2 - 6.15;
-    const length = end - front;
-    paths.push({ x: b.x, z: (front + end) / 2, w: Math.min(5.2, b.w * 0.2), d: Math.max(1, length) });
+    const width = Math.min(5.2, b.w * 0.2);
+    if (b.z < 0) {
+      const end = crossPath.z;
+      paths.push({ x: b.x, z: (front + end) / 2, w: width, d: Math.max(1, end - front), name: `landscape-path-${b.id}` });
+    } else {
+      // 短颈穿过入口桩间，横接绕到绿篱外侧；同高铺装完整共边、不相压。
+      const neckStart = front - 2.2, turnStart = front + 0.5;
+      const side = Math.sign(b.x - promenadeX);
+      const axisEdge = promenadeX + side * promenade.w / 2;
+      const outerEdge = b.x + side * width / 2;
+      paths.push(
+        { x: b.x, z: (neckStart + turnStart) / 2, w: width, d: turnStart - neckStart, name: `landscape-path-${b.id}-neck` },
+        { x: (axisEdge + outerEdge) / 2, z: turnStart + width / 2, w: Math.abs(outerEdge - axisEdge), d: width, name: `landscape-path-${b.id}-cross` }
+      );
+    }
   }
+  const parkingEnd = parking.z + parking.d / 2;
+  const crossEdge = crossPath.z - crossPath.d / 2;
+  paths.push({ x: parking.x, z: (parkingEnd + crossEdge) / 2, w: crossPath.d, d: crossEdge - parkingEnd, name: 'landscape-parking-walk' });
   for (const p of paths) {
-    surface(p.w, p.d, p.x, p.z, paving, 0.075);
+    surface(p.w, p.d, p.x, p.z, paving, 0.075).name = p.name;
     excluded.push(p);
     // 近地接缝贴住铺装表面，避免原来悬在表面上方的细线产生条纹阴影。
     const long = p.d > p.w;
@@ -213,7 +235,6 @@ export function buildCampus(): CampusBuild {
   bench(-5, 20, Math.PI);
 
   // 双列车位与中间通道，北端支路真正接到东侧环路。
-  const parking: Rect = { x: W / 2 - 30, z: -23, w: 16, d: 44 };
   const parkingSurface = surface(parking.w, parking.d, parking.x, parking.z, surfaceMaterial('asphalt', parking.w, parking.d), 0.055);
   parkingSurface.name = 'landscape-parking'; excluded.push(parking);
   const access = new THREE.Group(); access.name = 'landscape-parking-access';
@@ -225,7 +246,7 @@ export function buildCampus(): CampusBuild {
     const z = parking.z - 20.8 + i * 3.2;
     for (const sign of [-1, 1]) {
       box(4.8, 0.008, 0.075, parking.x + sign * 5.6, 0.063, z, 'marking');
-      box(0.14, 0.09, 1.55, parking.x + sign * 7.25, 0.10, z + 1.6, 'curb');
+      if (i < 13) box(0.14, 0.09, 1.55, parking.x + sign * 7.25, 0.10, z + 1.6, 'curb');
     }
   }
   const carPalette = [0xe5e1d6, 0x71857e, 0x9b775e, 0x52666b];
@@ -255,11 +276,19 @@ export function buildCampus(): CampusBuild {
   decorMats.metal = mat(0xa9b5ac, 0.42, 0.5);
   for (const mesh of vehicleParts.build(key => decorMats[key])) { mesh.name = 'landscape-vehicles-' + mesh.name; mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh); }
 
+  // 沿原通道占地采样，再裁掉新铺装影响的树；避免避让改变后续树群和灌木的随机序列。
+  const samplingExcluded = excluded.filter(p => p !== arrival && !paths.some(path => path === p));
+  samplingExcluded.push(promenade, crossPath);
+  for (const b of CAMPUS.buildings) {
+    const front = b.z + b.d / 2 + 4;
+    const end = b.z < 0 ? crossPath.z : roadD / 2 - 6.15;
+    samplingExcluded.push({ x: b.x, z: (front + end) / 2, w: Math.min(5.2, b.w * 0.2), d: Math.max(1, end - front) });
+  }
   // 林冠树木：沿道路和步道有序布置，局部组成树群。
   const trees: { x: number; z: number; scale: number }[] = [];
   const treeAllowed = (x: number, z: number) => {
     if (Math.abs(x) > roadW / 2 - 9 || Math.abs(z) > roadD / 2 - 9) return false;
-    if (excluded.some(p => within(p, x, z, 2.0))) return false;
+    if (samplingExcluded.some(p => within(p, x, z, 2.0))) return false;
     if (Math.hypot(x - plazaCenter.x, z - plazaCenter.y) < 15) return false;
     if (Math.hypot(x - 11, (z + 11) / 0.75) < 8) return false;
     return !trees.some(t => Math.hypot(t.x - x, t.z - z) < 3.0);
@@ -273,21 +302,24 @@ export function buildCampus(): CampusBuild {
   for (const [cx, cz] of [[-83, 6], [65, 36], [69, -58], [-30, -58], [57, -3], [-28, 13]]) {
     for (let i = 0; i < 10; i++) plantTree(cx + rng.range(-8, 8), cz + rng.range(-7, 7));
   }
+  const retained = trees.map(t => !excluded.some(p => within(p, t.x, t.z, 2.0)));
+  const treeCount = retained.filter(Boolean).length;
   const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.55, 9);
   trunkGeo.translate(0, 1.275, 0);
-  const trunk = new THREE.InstancedMesh(trunkGeo, mat(0x8b795c), trees.length);
+  const trunk = new THREE.InstancedMesh(trunkGeo, mat(0x8b795c), treeCount);
   const leafGeo = new THREE.IcosahedronGeometry(1, 2);
-  const leaves = new THREE.InstancedMesh(leafGeo, mat(0xf3f3e8), trees.length * 4);
+  const leaves = new THREE.InstancedMesh(leafGeo, mat(0xf3f3e8), treeCount * 4);
   trunk.name = 'tree-trunks';
   leaves.name = 'tree-crowns';
   const treeDummy = new THREE.Object3D();
   const foliagePalette = [0x688251, 0x81996a, 0x94aa75, 0x56744e, 0xa5b78b];
+  let treeIndex = 0;
   trees.forEach((t, i) => {
     treeDummy.position.set(t.x, 0.04, t.z);
     treeDummy.scale.setScalar(t.scale);
     treeDummy.rotation.set(0, 0, 0);
     treeDummy.updateMatrix();
-    trunk.setMatrixAt(i, treeDummy.matrix);
+    if (retained[i]) trunk.setMatrixAt(treeIndex, treeDummy.matrix);
     for (let c = 0; c < 4; c++) {
       const a = c * Math.PI * 2 / 3;
       treeDummy.position.set(t.x + Math.cos(a) * (c === 3 ? 0 : 0.62) * t.scale,
@@ -296,9 +328,13 @@ export function buildCampus(): CampusBuild {
       treeDummy.scale.set((c === 3 ? 1.25 : 1.5) * t.scale, (c === 3 ? 1.35 : 1.25) * t.scale, 1.4 * t.scale);
       treeDummy.rotation.set(rng.range(-0.15, 0.15), rng.next() * Math.PI, 0);
       treeDummy.updateMatrix();
-      leaves.setMatrixAt(i * 4 + c, treeDummy.matrix);
-      leaves.setColorAt(i * 4 + c, new THREE.Color(rng.pick(foliagePalette)));
+      const color = rng.pick(foliagePalette);
+      if (retained[i]) {
+        leaves.setMatrixAt(treeIndex * 4 + c, treeDummy.matrix);
+        leaves.setColorAt(treeIndex * 4 + c, new THREE.Color(color));
+      }
     }
+    if (retained[i]) treeIndex++;
   });
   trunk.castShadow = true;
   leaves.castShadow = true;
@@ -370,8 +406,8 @@ export function buildCampus(): CampusBuild {
     box(W / 2 - 14, 0.58, 0.16, sx * (W / 4 + 7), 0.29, D / 2 - 1, 'ivory');
   }
   box(W - 5, 0.58, 0.16, 0, 0.29, -D / 2 + 1, 'ivory');
-  for (const sx of [-1, 1]) box(0.45, 2.2, 0.65, promenadeX + sx * 5.5, 1.1, D / 2 - 4, 'ivory');
-  box(11.8, 0.28, 1.8, promenadeX, 2.35, D / 2 - 4, 'timber');
+  for (const sx of [-1, 1]) box(0.45, 2.2, 0.65, entrance.x + sx * 5.5, 1.1, entrance.z, 'ivory');
+  box(entrance.w, 0.28, 1.8, entrance.x, 2.35, entrance.z, 'timber');
   box(3.4, 2.0, 3.0, promenadeX - 8.5, 1.0, D / 2 - 5, 'ivory');
   box(3.65, 0.14, 3.25, promenadeX - 8.5, 2.08, D / 2 - 5, 'graphite');
 
