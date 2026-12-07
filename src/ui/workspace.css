@@ -61,6 +61,10 @@
 #workspace-dialog .workspace-row-title { font-size: 13px; font-weight: 550; line-height: 1.6; overflow-wrap: anywhere; }
 #workspace-dialog .workspace-asset-id { color: var(--text-dim, #68756b); font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #workspace-dialog .workspace-row-meta { color: var(--text-dim, #68756b); font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
+#workspace-dialog .workspace-quality, #workspace-dialog .workspace-event-quality { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; color: var(--text-dim, #68756b); font-size: 10px; line-height: 1.5; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#workspace-dialog .workspace-quality-time-label { white-space: nowrap; }
+#workspace-dialog .workspace-quality-time { white-space: nowrap; }
+#workspace-dialog .workspace-event-quality { margin-top: 5px; }
 #workspace-dialog .workspace-row-arrow { color: var(--text-dim, #68756b); font-size: 20px; font-weight: 400; }
 #workspace-dialog .workspace-status { display: inline-flex; align-items: center; gap: 6px; color: var(--accent, #2d5948); font-size: 11px; line-height: 1.4; white-space: nowrap; }
 #workspace-dialog .workspace-status::before { content: ''; flex-shrink: 0; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }

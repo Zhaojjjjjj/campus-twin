@@ -1,7 +1,8 @@
 import { AssetSearch, type AssetSearchFilters } from '../data/search';
 import type { ViewBookmark, ViewBookmarks } from '../data/bookmarks';
 import type { SessionEvent, SessionEvents } from '../data/events';
-import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState } from '../data/types';
+import { ASSET_TYPE_NAME, floorLabel, type AssetFreshness, type AssetInfo, type AssetState, type SourceHealth } from '../data/types';
+import { presentDataQuality, presentStatus } from './dataQuality';
 import { withSpatialHash, type SpatialViewV1 } from '../navigation';
 
 export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events';
@@ -10,7 +11,11 @@ export interface WorkspaceOptions {
   buildings: readonly { id: string; name: string; floors: number }[];
   assets: ReadonlyMap<string, AssetInfo>;
   getState(id: string): AssetState | undefined;
+  getFreshness(id: string): AssetFreshness;
+  getHealth(): SourceHealth;
   onState(cb: () => void): () => void;
+  onFreshness(cb: (id: string, freshness: AssetFreshness) => void): () => void;
+  onHealth(cb: (health: SourceHealth) => void): () => void;
   bookmarks: ViewBookmarks;
   events: SessionEvents;
   getView(): SpatialViewV1;
@@ -18,27 +23,32 @@ export interface WorkspaceOptions {
   applyView(view: SpatialViewV1): void;
   /** Close mobile navigation/tooltips and return a visible focus-restoration target. */
   beforeOpen(): HTMLElement | undefined;
+  onOriginChange(): void;
 }
+
+type ResultSection = 'search' | 'events';
+interface ResultOrigin { section: ResultSection; resultId: string; assetId: string; scrollTop: number }
 
 export interface Workspace {
   open(section: WorkspaceSection, opener?: HTMLElement): void;
+  getReturnSection(assetId: string): ResultSection | undefined;
+  returnToResults(assetId: string, opener?: HTMLElement): void;
+  clearOrigin(): void;
   destroy(): void;
 }
 
-const STATUS: Record<AssetState['status'], string> = {
-  unknown: '待同步', online: '在线', offline: '离线', warning: '预警', alarm: '告警'
-};
 const KIND: Record<SessionEvent['kind'], string> = {
   incident: '设备状态', log: '会话记录', drill: '演练记录', test: '自检记录', 'source-alarm': '来源上报'
 };
 const PAGE_SIZE = 50;
 
 type EventFilter = 'active' | 'all' | 'unread';
-interface SearchRow { node: HTMLLIElement; status: HTMLSpanElement }
+interface SearchRow { node: HTMLLIElement; status: HTMLSpanElement; quality: HTMLElement; qualitySummary: HTMLElement; timeLabel: HTMLElement; time: HTMLTimeElement }
 interface BookmarkRow { node: HTMLLIElement; name: HTMLElement; summary: HTMLElement; remove: HTMLButtonElement }
 interface EventRow {
   node: HTMLLIElement; title: HTMLElement; message: HTMLElement; meta: HTMLElement;
-  status: HTMLElement; readState: HTMLElement; time: HTMLTimeElement;
+  status: HTMLElement; quality: HTMLElement; qualitySummary: HTMLElement; qualityTimeLabel: HTMLElement; qualityTime: HTMLTimeElement;
+  readState: HTMLElement; time: HTMLTimeElement;
   locate: HTMLButtonElement; read: HTMLButtonElement;
 }
 
@@ -83,21 +93,107 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
   let generation = 0;
   let copyRequest = 0;
   let frame: number | undefined;
+  let pendingRenderPane: WorkspaceSection | undefined;
+  let pendingQualityAll = false;
+  const pendingQualityIds = new Set<string>();
   let search: AssetSearch;
   let searchPage = 0;
   let eventPage = 0;
   let eventFilter: EventFilter = 'active';
   let rowSequence = 0;
+  // One transient origin; query, filters and pages continue to belong to the existing panes.
+  let origin: ResultOrigin | undefined;
   const disposers: (() => void)[] = [];
   const listeners = new AbortController();
   const searchRows = new Map<string, SearchRow>();
   const bookmarkRows = new Map<string, BookmarkRow>();
   const eventRows = new Map<string, EventRow>();
+  const eventAssetRows = new Map<string, Set<EventRow>>();
+  const visibleEvents = new Map<string, SessionEvent>();
   const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => dialog!.querySelector<T>(selector)!;
+
+  const presentQuality = (id: string) => presentDataQuality({
+    state: options.getState(id), freshness: options.getFreshness(id), source: options.getHealth()
+  });
+  const qualitySummary = (quality: ReturnType<typeof presentQuality>, includeStatus: boolean): string =>
+    [includeStatus ? `设备当前数据：${quality.statusLabel}` : '', quality.syncLabel, quality.freshnessLabel,
+      quality.sourceLabel, quality.sourceError].filter(Boolean).join(' · ');
+  const setQualityTime = (label: HTMLElement, time: HTMLTimeElement, timestamp: ReturnType<typeof presentQuality>['timestamp']): void => {
+    setText(label, timestamp.label);
+    setText(time, timestamp.clock ?? '');
+    time.hidden = timestamp.datetime === undefined;
+    if (timestamp.datetime) {
+      time.dateTime = timestamp.datetime;
+      time.title = timestamp.title ?? '';
+    } else {
+      time.removeAttribute('datetime');
+      time.removeAttribute('title');
+    }
+  };
+  const updateSearchQuality = (id: string, row = searchRows.get(id)): void => {
+    if (!row) return;
+    const quality = presentQuality(id);
+    setText(row.qualitySummary, qualitySummary(quality, false));
+    setQualityTime(row.timeLabel, row.time, quality.timestamp);
+  };
+  const updateEventQuality = (event: SessionEvent, row: EventRow): void => {
+    const id = event.assetId;
+    if (!id || !options.assets.has(id)) {
+      row.quality.hidden = true;
+      setText(row.qualitySummary, '');
+      setText(row.qualityTimeLabel, '');
+      setText(row.qualityTime, '');
+      row.qualityTime.hidden = true;
+      row.qualityTime.removeAttribute('datetime');
+      row.qualityTime.removeAttribute('title');
+      return;
+    }
+    row.quality.hidden = false;
+    const quality = presentQuality(id);
+    setText(row.qualitySummary, qualitySummary(quality, true));
+    setQualityTime(row.qualityTimeLabel, row.qualityTime, quality.timestamp);
+  };
+  const refreshQualityForAsset = (id: string): void => {
+    if (section === 'search') updateSearchQuality(id);
+    else if (section === 'events') {
+      for (const row of eventAssetRows.get(id) ?? []) {
+        const event = visibleEvents.get(row.node.dataset.eventId ?? '');
+        if (event) updateEventQuality(event, row);
+      }
+    }
+  };
+  const refreshAllVisibleQuality = (): void => {
+    if (section === 'search') for (const [id, row] of searchRows) updateSearchQuality(id, row);
+    else if (section === 'events') {
+      for (const [eventId, row] of eventRows) {
+        const event = visibleEvents.get(eventId);
+        if (event) updateEventQuality(event, row);
+      }
+    }
+  };
 
   const cancelFrame = (): void => {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
+    pendingRenderPane = undefined;
+    pendingQualityAll = false;
+    pendingQualityIds.clear();
+  };
+  const queueFrame = (): void => {
+    if (destroyed || !dialog?.open || frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      const pane = pendingRenderPane;
+      const allQuality = pendingQualityAll;
+      const qualityIds = [...pendingQualityIds];
+      pendingRenderPane = undefined;
+      pendingQualityAll = false;
+      pendingQualityIds.clear();
+      if (destroyed || !dialog?.open) return;
+      if (pane === section) render(pane);
+      else if (allQuality) refreshAllVisibleQuality();
+      else for (const id of qualityIds) refreshQualityForAsset(id);
+    });
   };
   const restoreFocus = (): void => {
     const targets = [restoreTarget, originalOpener, root.querySelector<HTMLElement>('#btn-nav-open'),
@@ -121,12 +217,30 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       else restoreFocus();
     }
   };
-  const schedule = (pane: WorkspaceSection): void => {
-    if (destroyed || !dialog?.open || section !== pane || frame !== undefined) return;
-    frame = requestAnimationFrame(() => {
-      frame = undefined;
-      if (!destroyed && dialog?.open && section === pane) render(pane);
+  const activateResult = (pane: ResultSection, resultId: string, assetId: string): void => {
+    const list = $(pane === 'search' ? '#workspace-search-list' : '#workspace-event-list');
+    const next: ResultOrigin = { section: pane, resultId, assetId, scrollTop: list.parentElement!.scrollTop };
+    navigate(() => {
+      options.locateAsset(assetId);
+      // Locating may clear the previous selection/origin. Bind the newly activated result afterwards,
+      // including same-asset activations, without remounting its inspector.
+      origin = next;
+      options.onOriginChange();
     });
+  };
+  const schedule = (pane: WorkspaceSection): void => {
+    if (destroyed || !dialog?.open || section !== pane) return;
+    pendingRenderPane = pane;
+    queueFrame();
+  };
+  const scheduleQuality = (id?: string): void => {
+    if (destroyed || !dialog?.open || (section !== 'search' && section !== 'events')) return;
+    if (id !== undefined) {
+      const visibleRow = section === 'search' ? searchRows.has(id) : eventAssetRows.has(id);
+      if (!visibleRow) return;
+      pendingQualityIds.add(id);
+    } else pendingQualityAll = true;
+    queueFrame();
   };
 
   const viewSummary = (view: SpatialViewV1): string => {
@@ -174,19 +288,26 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         const copy = element('span', 'workspace-asset-copy');
         const heading = element('span', 'workspace-asset-heading');
         heading.append(element('strong', 'workspace-row-title', asset.name), element('span', 'workspace-asset-id', asset.id));
+        const quality = element('span', 'workspace-quality');
+        const qualitySummary = element('span', 'workspace-quality-summary');
+        const timeLabel = element('span', 'workspace-quality-time-label');
+        const time = element('time', 'workspace-quality-time');
+        quality.append(qualitySummary, timeLabel, time);
         copy.append(heading, element('span', 'workspace-row-meta', [ASSET_TYPE_NAME[asset.type], asset.buildingName,
-          floorLabel(asset.floorIdx), asset.roomName].filter(Boolean).join(' · ')));
+          floorLabel(asset.floorIdx), asset.roomName].filter(Boolean).join(' · ')), quality);
         const state = element('span', 'workspace-status');
         const arrow = element('span', 'workspace-row-arrow', '›');
         arrow.setAttribute('aria-hidden', 'true');
         button.append(copy, state, arrow);
         node.append(button);
-        row = { node, status: state };
+        row = { node, status: state, quality, qualitySummary, timeLabel, time };
         searchRows.set(asset.id, row);
       }
-      const state = options.getState(asset.id)?.status ?? 'unknown';
+      const currentState = options.getState(asset.id);
+      const state = currentState?.status ?? 'unknown';
       if (row.status.dataset.status !== state) row.status.dataset.status = state;
-      setText(row.status, STATUS[state]);
+      setText(row.status, presentStatus(currentState?.status));
+      updateSearchQuality(asset.id, row);
       return row.node;
     });
     reconcile($('#workspace-search-list'), rows);
@@ -285,6 +406,12 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     const status = element('span', 'workspace-status');
     heading.append(title, status);
     const message = element('p', 'workspace-event-message');
+    const quality = element('div', 'workspace-event-quality');
+    const qualitySummary = element('span', 'workspace-quality-summary');
+    const qualityTimeLabel = element('span', 'workspace-quality-time-label');
+    const qualityTime = element('time', 'workspace-quality-time');
+    quality.append(qualitySummary, qualityTimeLabel, qualityTime);
+    quality.hidden = true;
     const details = element('div', 'workspace-event-details');
     const meta = element('span', 'workspace-row-meta');
     const time = element('time', 'workspace-event-time');
@@ -300,8 +427,8 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     locate.setAttribute('aria-describedby', title.id);
     read.setAttribute('aria-describedby', title.id);
     actions.append(locate, read);
-    node.append(heading, message, details, actions);
-    return { node, title, message, meta, status, time, readState, locate, read };
+    node.append(heading, message, quality, details, actions);
+    return { node, title, message, meta, status, quality, qualitySummary, qualityTimeLabel, qualityTime, time, readState, locate, read };
   };
 
   const renderEvents = (): void => {
@@ -315,9 +442,18 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     const pageItems = items.slice(eventPage * PAGE_SIZE, (eventPage + 1) * PAGE_SIZE);
     const ids = new Set(pageItems.map(item => item.id));
     for (const id of eventRows.keys()) if (!ids.has(id)) eventRows.delete(id);
+    eventAssetRows.clear();
+    visibleEvents.clear();
     const rows = pageItems.map(event => {
       const row = eventRows.get(event.id) ?? createEventRow(event);
       eventRows.set(event.id, row);
+      visibleEvents.set(event.id, event);
+      if (event.assetId && options.assets.has(event.assetId)) {
+        const matching = eventAssetRows.get(event.assetId) ?? new Set<EventRow>();
+        matching.add(row);
+        eventAssetRows.set(event.assetId, matching);
+      }
+      updateEventQuality(event, row);
       setText(row.title, event.title);
       setText(row.message, event.message ?? '');
       row.message.hidden = !event.message;
@@ -375,6 +511,8 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     $('#workspace-event-page').classList.toggle('workspace-page-label', section === 'events');
     $<HTMLButtonElement>('#workspace-share-copy').disabled = false;
     setText($('#share-feedback'), '');
+    $('#workspace-return-feedback').hidden = true;
+    setText($('#workspace-return-feedback'), '');
     render(section);
   };
 
@@ -386,7 +524,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     // Only static interface copy is HTML. Catalog names, events, links and notices use textContent/value.
     dialog.innerHTML = `
       <header class="workspace-header">
-        <div><p class="workspace-eyebrow">空间工具</p><h2>空间工作台</h2></div>
+        <div><p class="workspace-eyebrow">空间工具</p><h2>空间工作台</h2><p id="workspace-return-feedback" role="status" aria-live="polite" hidden></p></div>
         <button type="button" class="workspace-close" aria-label="关闭空间工作台"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </header>
       <nav class="workspace-tabs" aria-label="工作台栏目">
@@ -462,7 +600,9 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     }
     for (const building of options.buildings) $<HTMLSelectElement>('#workspace-building').add(new Option(building.name, building.id));
     for (const [type, label] of Object.entries(ASSET_TYPE_NAME)) $<HTMLSelectElement>('#workspace-type').add(new Option(label, type));
-    for (const [status, label] of Object.entries(STATUS)) $<HTMLSelectElement>('#workspace-status').add(new Option(label, status));
+    for (const status of ['unknown', 'online', 'offline', 'warning', 'alarm'] as const) {
+      $<HTMLSelectElement>('#workspace-status').add(new Option(presentStatus(status), status));
+    }
     syncFloors();
     const searchChanged = (): void => { searchPage = 0; renderSearch(); };
     $<HTMLFormElement>('.workspace-search-form').addEventListener('submit', event => event.preventDefault(), { signal });
@@ -473,7 +613,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     $('#workspace-search-next').addEventListener('click', () => { searchPage++; renderSearch(); $('#workspace-search-list').parentElement!.scrollTop = 0; }, { signal });
     $('#workspace-search-list').addEventListener('click', event => {
       const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-asset-id]') : null;
-      if (button?.dataset.assetId) navigate(() => options.locateAsset(button.dataset.assetId!));
+      if (button?.dataset.assetId) activateResult('search', button.dataset.assetId, button.dataset.assetId);
     }, { signal });
     $<HTMLFormElement>('.workspace-bookmark-form').addEventListener('submit', event => {
       event.preventDefault();
@@ -513,10 +653,12 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       if (button.dataset.action === 'read') options.events.markRead(id);
       else {
         const item = [...options.events.active, ...options.events.history].find(item => item.id === id);
-        if (item?.assetId && options.assets.has(item.assetId)) navigate(() => options.locateAsset(item.assetId!));
+        if (item?.assetId && options.assets.has(item.assetId)) activateResult('events', id, item.assetId);
       }
     }, { signal });
     disposers.push(options.onState(() => schedule('search')),
+      options.onFreshness(id => scheduleQuality(id)),
+      options.onHealth(() => scheduleQuality()),
       options.bookmarks.onChange(() => schedule('bookmarks')),
       options.events.onChange(() => schedule('events')));
     return dialog;
@@ -541,8 +683,33 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       const primary = $(target);
       (visible(primary) ? primary : $<HTMLButtonElement>(`#workspace-tab-${next}`)).focus({ preventScroll: true });
     },
+    getReturnSection(assetId) { return origin?.assetId === assetId ? origin.section : undefined; },
+    returnToResults(assetId, opener) {
+      if (destroyed || !origin || origin.assetId !== assetId) return;
+      const saved = origin;
+      this.open(saved.section, opener); // Reconcile from current data before looking up the stable ID.
+      const row = saved.section === 'search' ? searchRows.get(saved.resultId)?.node.querySelector<HTMLButtonElement>('button')
+        : eventRows.get(saved.resultId)?.locate;
+      if (visible(row)) {
+        row.focus({ preventScroll: true });
+        row.closest('.workspace-list-scroll')!.scrollTop = saved.scrollTop;
+      } else {
+        // open() already focused the pane's main control. Never revive a filtered/expired row
+        // or leave a stale return action on the inspector.
+        origin = undefined;
+        options.onOriginChange();
+        setText($('#workspace-return-feedback'), '原结果已不在当前列表，已返回当前栏目。');
+        $('#workspace-return-feedback').hidden = false;
+      }
+    },
+    clearOrigin() {
+      if (!origin) return;
+      origin = undefined;
+      options.onOriginChange();
+    },
     destroy() {
       if (destroyed) return;
+      this.clearOrigin();
       close();
       destroyed = true;
       generation++;
@@ -554,6 +721,8 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       searchRows.clear();
       bookmarkRows.clear();
       eventRows.clear();
+      eventAssetRows.clear();
+      visibleEvents.clear();
     }
   };
 }

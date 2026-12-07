@@ -107,11 +107,18 @@ export interface AssetFreshness {
   stale: boolean;
 }
 
+export interface SourceCapabilities {
+  /** Read-only is a source contract, not evidence of disconnection or device offline. */
+  readonly readOnly: boolean;
+  readonly reason?: string;
+}
+
 export interface TwinSource {
   /** 配置的来源身份与连接健康分开，不从 label 推断连接成功。 */
   readonly label: string;
   readonly kind?: SourceHealth['kind'];
   readonly health?: SourceHealth;
+  readonly capabilities?: SourceCapabilities;
   onHealth?(cb: (health: SourceHealth) => void): void | (() => void);
   start(): void;
   stop(): void;

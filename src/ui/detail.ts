@@ -1,13 +1,21 @@
 /** Asset inspector. Parent-owned commands and state subscriptions remain unchanged. */
-import type { AssetInfo, AssetState, AssetType, CommandReceipt, CommandReturn, SourceHealth } from '../data/types';
+import type { AssetInfo, AssetState, AssetType, CommandReceipt, CommandReturn, SourceCapabilities, SourceHealth } from '../data/types';
 import { ASSET_TYPE_NAME, floorLabel } from '../data/types';
 import { icon, type IconName } from './icons';
 import { setRollingText } from './motion';
+import { presentDataQuality, presentStatus } from './dataQuality';
 
 export interface DetailButton {
   label: string;
   kind?: 'primary' | 'warn';
   run: () => CommandReturn;
+}
+
+/** Position navigation is independent of device command availability. */
+export interface DetailNavigation {
+  returnLabel?: string;
+  onReturn?: () => void;
+  onShare: () => void;
 }
 
 export interface DetailHealth {
@@ -16,16 +24,11 @@ export interface DetailHealth {
   synced?: boolean;
   stale?: boolean;
   pending?: boolean;
+  capabilities?: SourceCapabilities;
 }
 
-const SOURCE_STATUS_TEXT: Record<SourceHealth['status'], string> = {
-  idle: '尚未连接', connecting: '正在连接', connected: '已连接', degraded: '连接中断', stopped: '连接已停止'
-};
-
-const STATUS_TEXT = {
-  online: '在线', offline: '离线', warning: '告警', alarm: '报警', unknown: '状态待同步'
-};
-type DetailStatus = keyof typeof STATUS_TEXT;
+const VALID_DETAIL_STATUSES = new Set<AssetState['status']>(['unknown', 'online', 'offline', 'warning', 'alarm']);
+type DetailStatus = AssetState['status'];
 const ASSET_ICON: Record<AssetType, IconName> = {
   desk: 'desk', light: 'light', fireExtinguisher: 'extinguisher', smokeDetector: 'smoke',
   hydrant: 'hydrant', alarmPoint: 'alarm', exitSign: 'exit', door: 'door',
@@ -41,16 +44,6 @@ const formatMetric = (label: string, value: unknown): string => {
   const unit = METRIC_UNIT[label];
   return unit && !text.endsWith(unit) ? `${text}${unit}` : text;
 };
-const formatUpdated = (ts: number | undefined): { text: string; datetime?: string } => {
-  if (ts === undefined || ts === 0) return { text: '暂无更新时间' };
-  if (!Number.isFinite(ts) || ts < 0) return { text: '更新时间不可用' };
-  const date = new Date(ts * 1000);
-  if (!Number.isFinite(date.getTime())) return { text: '更新时间不可用' };
-  return {
-    text: `更新于 ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
-    datetime: date.toISOString()
-  };
-};
 
 type Field = { key: string; label: string; value: string };
 type FieldRow = { el: HTMLElement; label: HTMLElement; value: HTMLElement };
@@ -59,6 +52,9 @@ interface DetailRefs {
   type: HTMLElement;
   name: HTMLElement;
   close: HTMLButtonElement;
+  navigation: HTMLElement;
+  returnResult: HTMLButtonElement;
+  share: HTMLButtonElement;
   id: HTMLElement;
   location: HTMLElement;
   status: HTMLElement;
@@ -67,6 +63,7 @@ interface DetailRefs {
   source: HTMLElement;
   health: HTMLElement;
   updated: HTMLElement;
+  updatedLabel: HTMLElement;
   time?: HTMLTimeElement;
   scroll: HTMLElement;
   stateNote: HTMLElement;
@@ -96,6 +93,7 @@ interface DetailView {
   actionButtons: HTMLButtonElement[];
   buttons: DetailButton[];
   onClose: () => void;
+  navigation?: DetailNavigation;
   disabled: boolean;
   actionNote: string;
   feedback: string;
@@ -130,6 +128,10 @@ function createRefs(el: HTMLElement): DetailRefs {
       <span class="d-type-icon"></span>
       <div class="d-heading"><p class="d-type"></p><h2></h2></div>
       <button type="button" class="icon-btn d-close" aria-label="关闭设备详情" title="关闭设备详情">${icon('close')}</button>
+      <nav class="d-navigation" aria-label="位置导航" hidden>
+        <button type="button" class="btn d-return" hidden></button>
+        <button type="button" class="btn d-share">分享位置</button>
+      </nav>
     </div>
     <div class="d-context">
       <p class="d-id"><span>设备编号</span><code></code></p>
@@ -139,7 +141,7 @@ function createRefs(el: HTMLElement): DetailRefs {
         <span class="d-source" title="设备状态来源"></span>
       </div>
       <p class="d-health" role="status" hidden></p>
-      <p class="d-updated" aria-live="polite"></p>
+      <p class="d-updated" aria-live="polite"><span class="d-updated-label"></span></p>
     </div>
     <div class="d-scroll">
       <p class="d-state-note" role="status" hidden>尚未收到设备状态，档案信息仍可查看。</p>
@@ -156,8 +158,9 @@ function createRefs(el: HTMLElement): DetailRefs {
   const get = <T extends HTMLElement = HTMLElement>(selector: string): T => el.querySelector<T>(selector)!;
   return {
     typeIcon: get('.d-type-icon'), type: get('.d-type'), name: get('.d-heading h2'), close: get('.d-close'),
+    navigation: get('.d-navigation'), returnResult: get('.d-return'), share: get('.d-share'),
     id: get('.d-id code'), location: get('.d-location span'), status: get('.d-status'), statusIcon: get('.d-status-icon'),
-    statusText: get('.d-status-text'), source: get('.d-source'), health: get('.d-health'), updated: get('.d-updated'), scroll: get('.d-scroll'),
+    statusText: get('.d-status-text'), source: get('.d-source'), health: get('.d-health'), updated: get('.d-updated'), updatedLabel: get('.d-updated-label'), scroll: get('.d-scroll'),
     stateNote: get('.d-state-note'), stateSection: get('[aria-label="设备状态"]'), stateRows: get('[aria-label="设备状态"] dl'),
     metricSection: get('[aria-label="运行参数"]'), metricRows: get('[aria-label="运行参数"] dl'), meta: get('.d-meta-details'),
     metaHint: get('.d-meta-hint'), metaRows: get('.d-meta-details dl'), emptyMeta: get('.empty-state'),
@@ -233,6 +236,8 @@ function installEvents(el: HTMLElement): void {
       view.onClose();
       return;
     }
+    if (button === view.refs.returnResult) { view.navigation?.onReturn?.(); return; }
+    if (button === view.refs.share) { view.navigation?.onShare(); return; }
     const index = Number(button.dataset.act);
     const action = view.buttons[index];
     if (!action || view.actionButtons[index] !== button || button.disabled) return;
@@ -310,7 +315,8 @@ export function renderDetail(
   buttons: DetailButton[],
   onClose: () => void,
   sourceLabel = '数据源',
-  health?: DetailHealth
+  health?: DetailHealth,
+  navigation?: DetailNavigation
 ): void {
   let view = views.get(el);
   const previous = view;
@@ -338,8 +344,12 @@ export function renderDetail(
   const current = view!;
   current.buttons = buttons;
   current.onClose = onClose;
+  current.navigation = navigation;
   current.closed = false;
   const { refs } = current;
+  refs.navigation.hidden = !navigation;
+  refs.returnResult.hidden = !navigation?.returnLabel || !navigation.onReturn;
+  setText(refs.returnResult, navigation?.returnLabel ?? '');
   const pendingScroll = readPosition(el.dataset.restoreScrollTop);
   const scrollTop = initial ? readPosition(el.dataset.scrollTop) ?? 0 : pendingScroll ?? refs.scroll.scrollTop;
   if (current.type !== info.type) {
@@ -354,30 +364,37 @@ export function renderDetail(
   setText(refs.location, [info.buildingName, floorLabel(info.floorIdx), info.roomName].filter(Boolean).join(' · '));
   setText(refs.source, sourceLabel);
   setAttribute(refs.source, 'title', `设备状态来源：${sourceLabel}`);
-  const status: DetailStatus = health?.synced !== false && state && Object.hasOwn(STATUS_TEXT, state.status) ? state.status : 'unknown';
+  const quality = presentDataQuality({
+    state,
+    freshness: state ? { ...health, synced: health?.synced !== false } : undefined,
+    source: health?.source,
+    sourceContext: 'detail'
+  });
+  const status: DetailStatus = health?.synced !== false && state && VALID_DETAIL_STATUSES.has(state.status) ? state.status : 'unknown';
   if (current.status !== status) {
     refs.status.className = `d-status st-${status}`;
     refs.statusIcon.innerHTML = icon(status === 'online' ? 'check' : status === 'warning' || status === 'alarm' ? 'warning' : 'clock');
-    setText(refs.statusText, STATUS_TEXT[status]);
+    setText(refs.statusText, presentStatus(status, '状态待同步'));
     current.status = status;
   }
-  const connectionText = health?.source.kind === 'mock'
-    ? '本地模拟 · 状态仅供演示'
-    : health ? [SOURCE_STATUS_TEXT[health.source.status], health.source.error].filter(Boolean).join(' · ') : '';
-  setText(refs.health, [connectionText, health?.stale ? '状态已过期' : ''].filter(Boolean).join(' · '));
+  const sourceQuality = health?.source.kind === 'mock' ? '本地模拟 · 状态仅供演示'
+    : [quality.sourceLabel, quality.sourceError].filter(Boolean).join(' · ');
+  setText(refs.health, [sourceQuality, health?.stale ? '状态已过期' : '', health?.capabilities?.readOnly ? health.capabilities.reason ?? '只读接入，设备操作已停用' : ''].filter(Boolean).join(' · '));
   refs.health.hidden = !refs.health.textContent;
-  const received = state !== undefined && state.ts === undefined && health?.synced !== false && health?.receivedAtMs !== undefined;
-  const updated = formatUpdated(received ? health.receivedAtMs! / 1000 : state?.ts);
-  if (received) updated.text = updated.text.replace('更新于', '接收于');
-  if (updated.datetime) {
+  const timestamp = quality.timestamp;
+  setText(refs.updatedLabel, timestamp.datetime
+    ? timestamp.kind === 'device' ? '更新于' : '接收于'
+    : timestamp.text);
+  if (timestamp.datetime) {
     if (!refs.time) {
       refs.time = document.createElement('time');
-      refs.updated.replaceChildren(refs.time);
+      refs.updated.append(refs.time);
     }
-    setAttribute(refs.time, 'datetime', updated.datetime);
-    setText(refs.time, updated.text);
+    setAttribute(refs.time, 'datetime', timestamp.datetime);
+    setAttribute(refs.time, 'title', timestamp.title ?? null);
+    setText(refs.time, timestamp.clock ?? timestamp.text);
   } else {
-    setText(refs.updated, updated.text);
+    refs.time?.remove();
     refs.time = undefined;
   }
   refs.stateNote.hidden = Boolean(state && status !== 'unknown');
@@ -426,14 +443,16 @@ export function renderDetail(
     setData(el, 'actionsSig', actionsSignature);
   }
   const unavailable = health && health.source.status !== 'connected';
-  current.disabled = status === 'unknown' || status === 'offline' || sourceLabel === '未连接' || Boolean(unavailable || health?.stale || health?.pending);
+  const readOnly = health?.capabilities?.readOnly;
+  current.disabled = status === 'unknown' || status === 'offline' || sourceLabel === '未连接' || Boolean(unavailable || health?.stale || health?.pending || readOnly);
   current.actionNote = sourceLabel === '未连接' ? '数据源未连接'
-    : unavailable ? `数据源${health.source.status === 'degraded' ? '连接中断' : health.source.status === 'connecting' ? '正在连接' : '未连接'}，操作已停用`
-      : status === 'unknown' ? '等待设备状态同步'
-        : status === 'offline' ? '设备离线，操作已停用'
-          : health?.stale ? '状态已过期，等待新数据'
-            : health?.pending ? '等待上一条命令响应'
-              : info.type === 'elevator' ? '选择目标楼层' : `指令发送至${sourceLabel}`;
+    : readOnly ? health?.capabilities?.reason ?? '只读接入，设备操作已停用'
+      : unavailable ? `${health.source.status === 'degraded' ? '来源异常' : health.source.status === 'connecting' ? '正在连接' : health.source.status === 'stopped' ? '连接已停止' : '未连接'}，操作已停用`
+        : status === 'unknown' ? '等待设备状态同步'
+          : status === 'offline' ? '设备离线，操作已停用'
+            : health?.stale ? '状态已过期，等待新数据'
+              : health?.pending ? '等待上一条命令响应'
+                : info.type === 'elevator' ? '选择目标楼层' : `指令发送至${sourceLabel}`;
   syncActions(current);
   setData(el, 'metaOpen', String(refs.meta.open));
   refs.scroll.scrollTop = scrollTop;

@@ -556,7 +556,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     },
     setSource(label, health) {
       sourceIsMock = health ? health.kind === 'mock' : label === '模拟数据';
-      const status = health ? ({ idle: '未连接', connecting: '连接中', connected: '已连接', degraded: '连接中断', stopped: '已停止' })[health.status] : '';
+      const status = health ? ({ idle: '未连接', connecting: '连接中', connected: '已连接', degraded: '来源异常', stopped: '已停止' })[health.status] : '';
       const sourceLabel = $('src-label');
       sourceLabel.textContent = sourceIsMock && health?.status === 'connected' ? label : [label, status].filter(Boolean).join(' · ');
       sourceLabel.parentElement!.title = [`当前数据源：${label}`, status, health?.error].filter(Boolean).join(' · ');

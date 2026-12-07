@@ -1,6 +1,6 @@
 /** Central asset state; business state, transport health and reception freshness are independent. */
 import type {
-  AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceHealth,
+  AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceCapabilities, SourceHealth,
   TwinCommand, TwinSource, CommandReturn, CommandReceipt
 } from './types';
 import {
@@ -29,6 +29,7 @@ class TwinStore {
   private releaseEvents: (() => void) | undefined;
   private releaseHealth: (() => void) | undefined;
   private health: SourceHealth = { kind: 'unknown', status: 'idle' };
+  private capabilities: SourceCapabilities = { readOnly: false };
   private listeners = new Map<string, Set<StateCb>>();
   private anySubs = new Set<AnyCb>();
   private elevSubs = new Set<ElevCb>();
@@ -54,6 +55,7 @@ class TwinStore {
     const replacing = this.src !== null;
     this.src?.stop();
     this.src = src;
+    this.capabilities = src.capabilities ? { ...src.capabilities } : { readOnly: false };
     if (replacing) {
       this.clearSourceState();
       this.drillActive = this.sourceAlarmActive = false;
@@ -79,10 +81,12 @@ class TwinStore {
 
   get sourceLabel(): string { return this.src?.label ?? '未连接'; }
   get sourceHealth(): SourceHealth { return { ...this.health }; }
+  get sourceCapabilities(): SourceCapabilities { return { ...this.capabilities }; }
 
   isCommandPending(id: string): boolean { return this.pendingCommands.has(id); }
 
   command(c: TwinCommand): CommandReturn {
+    if (this.capabilities.readOnly) return { status: 'failed', reason: this.capabilities.reason ?? '数据源为只读接入，设备操作已停用' };
     const command = validateCommand(c, this.assets);
     if (!command.ok) return { status: 'failed', reason: command.reason };
     if (!this.src) return { status: 'failed', reason: '数据源未连接' };
@@ -117,6 +121,7 @@ class TwinStore {
   }
 
   injectAlarm(on: boolean): CommandReturn {
+    if (this.capabilities.readOnly) return { status: 'failed', reason: this.capabilities.reason ?? '数据源为只读接入，设备操作已停用' };
     if (typeof on !== 'boolean') return { status: 'failed', reason: '演练开关无效' };
     if (!this.src) return { status: 'failed', reason: '数据源未连接' };
     try { return this.src.injectAlarm(on); }

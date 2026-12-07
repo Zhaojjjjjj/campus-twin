@@ -368,19 +368,40 @@ test('异步拒绝被消费且WS发送回执不会显示已执行', async ({ pag
   await expect(page.locator('.d-action-feedback')).toHaveText('已发送：关灯；设备执行结果以回传状态为准。');
 });
 
-test('客户端未知状态停用控制，连接健康变化不替换详情节点', async ({ page }) => {
+test('客户端未知状态停用控制，质量变化保留详情身份与阅读位置', async ({ page }) => {
   await fixture(page);
   const result = await page.evaluate(() => {
     const f = window.__incrementalDetail;
     const button = f.el.querySelector<HTMLButtonElement>('[data-act]')!;
-    f.render(f.el, f.info, { status: 'unknown', on: true }, f.buttons, () => {}, 'WebSocket 测试');
+    f.render(f.el, f.info, { status: 'unknown', on: true, ts: 1700000000 }, f.buttons, () => {}, 'WebSocket 测试');
     const unknown = { disabled: button.disabled, note: f.el.querySelector('.d-action-note')!.textContent };
-    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'WebSocket 测试', { source: { kind: 'ws', status: 'degraded', error: '连接中断' }, receivedAtMs: 1700000000000 });
-    const disconnected = { sameButton: button === f.el.querySelector('[data-act]'), disabled: button.disabled, note: f.el.querySelector('.d-action-note')!.textContent, health: f.el.querySelector('.d-health')?.textContent };
+    const refs = ['.d-close', '.d-updated time', '.d-scroll', '.d-meta-details', '.d-meta-summary'];
+    const before = refs.map(selector => f.el.querySelector(selector));
+    const meta = f.el.querySelector<HTMLDetailsElement>('.d-meta-details')!;
+    const summary = f.el.querySelector<HTMLElement>('.d-meta-summary')!;
+    const scroll = f.el.querySelector<HTMLElement>('.d-scroll')!;
+    meta.open = true;
+    summary.focus({ preventScroll: true });
+    scroll.scrollTop = 96;
+    const position = scroll.scrollTop;
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, 'WebSocket 测试', {
+      source: { kind: 'ws', status: 'degraded', error: '连接中断' },
+      receivedAtMs: 1700000000000, synced: true, stale: true
+    });
+    const disconnected = {
+      sameButton: button === f.el.querySelector('[data-act]'), disabled: button.disabled,
+      note: f.el.querySelector('.d-action-note')!.textContent, health: f.el.querySelector('.d-health')?.textContent,
+      stableRefs: refs.map((selector, index) => before[index] === f.el.querySelector(selector)),
+      metaOpen: meta.open, focused: document.activeElement === summary, position, afterPosition: scroll.scrollTop
+    };
     return { unknown, disconnected };
   });
   expect(result.unknown).toEqual({ disabled: true, note: '等待设备状态同步' });
-  expect(result.disconnected).toEqual({ sameButton: true, disabled: true, note: '数据源连接中断，操作已停用', health: '连接中断 · 连接中断' });
+  expect(result.disconnected).toEqual({
+    sameButton: true, disabled: true, note: '来源异常，操作已停用',
+    health: '来源异常 · 连接中断 · 状态已过期', stableRefs: [true, true, true, true, true],
+    metaOpen: true, focused: true, position: 96, afterPosition: 96
+  });
 });
 
 for (const viewport of [{ width: 390, height: 568 }, { width: 812, height: 375 }]) {
@@ -425,6 +446,23 @@ test('没有设备状态时不拿旧接收时间冒充本次同步', async ({ pa
   await expect(page.locator('.d-updated')).toHaveText('暂无更新时间');
   await expect(page.locator('.d-updated time')).toHaveCount(0);
   await expect(page.locator('[data-act]')).toBeDisabled();
+});
+
+test('详情时间标签只显示一次时间值', async ({ page }) => {
+  await fixture(page);
+  const result = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, { ...f.state!, ts: 1700000000 }, f.buttons, () => {}, 'REST 测试', {
+      source: { kind: 'rest', status: 'connected' }, receivedAtMs: 1700000001000, synced: true
+    });
+    const time = f.el.querySelector<HTMLTimeElement>('.d-updated time')!;
+    const label = f.el.querySelector('.d-updated-label')!;
+    return { label: label.textContent, clock: time.textContent,
+      gap: time.getBoundingClientRect().left - label.getBoundingClientRect().right };
+  });
+  expect(result.label).toBe('更新于');
+  expect(result.clock).toBeTruthy();
+  expect(result.gap).toBeGreaterThanOrEqual(2);
 });
 
 test('时间无效或消失时不留下旧datetime或旧状态值', async ({ page }) => {

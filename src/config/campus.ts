@@ -88,6 +88,8 @@ export interface DataSrcCfg {
   wsUrl?: string;
   restUrl?: string;
   restPollMs?: number;
+  /** Opt-in, one external device per asset; mapped WS/REST sources are read-only. */
+  assetMapping?: import('../data/assetMapping').AssetMappingConfig;
 }
 
 export const DATA_SOURCE: DataSrcCfg = { mode: 'mock' };

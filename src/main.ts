@@ -9,7 +9,8 @@ import type { PropHandle } from './world/props';
 import { store } from './data/store';
 import { MockTwinSource } from './data/mockSource';
 import { RestTwinSource, WsTwinSource, UnavailableTwinSource } from './data/remoteSource';
-import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth } from './data/types';
+import { compileAssetMapping, type CompiledAssetMapping } from './data/assetMapping';
+import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth, type TwinSource } from './data/types';
 import { createHud } from './ui/hud';
 import { createWorkspace } from './ui/workspace';
 import { ViewBookmarks } from './data/bookmarks';
@@ -53,6 +54,7 @@ let exploded = false;
 let selectedId: string | null = null;
 let locatedSelection = false;
 let unsubscribeDetail: (() => void) | null = null;
+let refreshDetail: (() => void) | null = null;
 let hoverBuildingId: string | null = null;
 let lastBuildingNavigation = -Infinity;
 let timeMinutes = 600;
@@ -118,13 +120,18 @@ const workspace = createWorkspace(document.getElementById('ui') as HTMLElement, 
   buildings: CAMPUS.buildings,
   assets: store.assets,
   getState: id => store.getState(id),
+  getFreshness: id => store.getFreshness(id),
+  getHealth: () => store.sourceHealth,
   onState: cb => store.onAny(() => cb()),
+  onFreshness: cb => store.onFreshness(cb),
+  onHealth: cb => store.onHealth(cb),
   bookmarks: new ViewBookmarks(spatialCatalog),
   events: store.events,
   getView: () => normalizeSpatialView(captureSpatialView(true), spatialCatalog).view,
   locateAsset: showAssetDetail,
   applyView: next => { applySpatialView(next); },
-  beforeOpen: () => hud.prepareWorkspace()
+  beforeOpen: () => hud.prepareWorkspace(),
+  onOriginChange: () => refreshDetail?.()
 });
 // Coalesce snapshot work, but deliver every ticker transition in order.
 const presentedEvents = new Set<string>();
@@ -149,12 +156,36 @@ store.events.onChange(record => {
   });
 });
 store.onAlarm(on => hud.alarm(on));
-const source = DATA_SOURCE.mode === 'ws'
-  ? DATA_SOURCE.wsUrl ? new WsTwinSource(DATA_SOURCE.wsUrl) : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址')
-  : DATA_SOURCE.mode === 'rest'
-    ? DATA_SOURCE.restUrl ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs) : new UnavailableTwinSource('rest', '配置错误：未设置 REST 地址')
-    : new MockTwinSource();
-const sourcePresentationKey = (health: SourceHealth) => JSON.stringify([store.sourceLabel, health.kind, health.status, health.error]);
+let compiledAssetMapping: CompiledAssetMapping | undefined;
+let sourceConfigError: string | undefined;
+if (DATA_SOURCE.assetMapping !== undefined) {
+  if (DATA_SOURCE.mode === 'mock') {
+    sourceConfigError = '资产映射只能用于 WebSocket 或 REST，不支持模拟数据源';
+  } else {
+    const compiled = compileAssetMapping(DATA_SOURCE.assetMapping, store.assets);
+    if (!compiled.ok) sourceConfigError = compiled.reason;
+    else compiledAssetMapping = compiled.value;
+  }
+}
+const sourceOptions = compiledAssetMapping ? { mapping: compiledAssetMapping } : undefined;
+let source: TwinSource;
+if (sourceConfigError) {
+  source = new UnavailableTwinSource('unknown', sourceConfigError);
+} else if (DATA_SOURCE.mode === 'ws') {
+  source = DATA_SOURCE.wsUrl
+    ? new WsTwinSource(DATA_SOURCE.wsUrl, sourceOptions)
+    : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址');
+} else if (DATA_SOURCE.mode === 'rest') {
+  source = DATA_SOURCE.restUrl
+    ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs, undefined, sourceOptions)
+    : new UnavailableTwinSource('rest', '配置错误：未设置 REST 地址');
+} else {
+  source = new MockTwinSource();
+}
+const sourcePresentationKey = (health: SourceHealth) => JSON.stringify([
+  store.sourceLabel, health.kind, health.status, health.error,
+  store.sourceCapabilities.readOnly, store.sourceCapabilities.reason
+]);
 let sourcePresentation = '';
 store.onHealth(health => {
   const key = sourcePresentationKey(health);
@@ -276,6 +307,7 @@ function applySpatialView(input: unknown, historyMode: 'push' | 'replace' | 'rep
   const result = normalizeSpatialView(input, spatialCatalog);
   const next = result.view;
   const previous = captureSpatialView();
+  if (historyMode === 'replay') workspace.clearOrigin();
   const spaceChanged = next.level !== mode || next.buildingId !== currentBuilding?.cfg.id || next.floorIdx !== (mode === 'floor' ? currentFloor : undefined);
   const targetChanged = JSON.stringify(next.target) !== JSON.stringify(previous.target);
   if (spaceChanged || targetChanged || (selectedId && !locatedSelection && !retainPickedSelection)) {
@@ -348,6 +380,8 @@ function showAssetDetail(id: string) {
 }
 
 function clearSelection() {
+  refreshDetail = null;
+  workspace.clearOrigin();
   selectedId = null;
   locatedSelection = false;
   unsubscribeDetail?.();
@@ -405,11 +439,18 @@ function mountAssetDetail(id: string, bounds = assetBounds(id), located = false)
   const el = document.createElement('div');
   const render = () => {
     const state = store.getState(id);
+    const origin = workspace.getReturnSection(id);
     renderDetail(el, info, state, detailButtons(info, state), closeAssetDetail, store.sourceLabel, {
-      source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id)
+      source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id),
+      capabilities: store.sourceCapabilities
+    }, {
+      returnLabel: origin === 'search' ? '返回搜索结果' : origin === 'events' ? '返回事件结果' : undefined,
+      onReturn: () => workspace.returnToResults(id, el.querySelector<HTMLButtonElement>('.d-return') ?? undefined),
+      onShare: () => workspace.open('share', el.querySelector<HTMLButtonElement>('.d-share') ?? undefined)
     });
   };
   const refresh = () => { if (selectedId === id) render(); };
+  refreshDetail = refresh;
   let healthPresentation = sourcePresentationKey(store.sourceHealth);
   render();
   hud.showDetail(el);
@@ -478,6 +519,8 @@ window.addEventListener('keydown', event => {
 });
 window.addEventListener('resize', () => requestAnimationFrame(() => resetView(0)));
 function restoreSpatialHash(initial = false) {
+  // Even a same-hash history entry is a replay, not a fresh result activation.
+  if (!initial) workspace.clearOrigin();
   const result = location.hash ? decodeSpatialHash(location.hash, spatialCatalog) : normalizeSpatialView({ version: 1, level: 'campus', target: { kind: 'overview' }, view: 'perspective', exploded: false, timeMinutes: 600 }, spatialCatalog);
   const canonical = encodeSpatialHash(result.view);
   if (!initial && canonical === appliedHash) { if (result.warning) hud.notice(result.warning); return; }

@@ -1,6 +1,10 @@
 /** Existing wire protocol only: WS TwinEvent, GET /snapshot, POST /command. No device ACK is inferred. */
 import { store } from './store';
-import type { CommandReceipt, CommandReturn, SourceHealth, TwinCommand, TwinEvent, TwinSource } from './types';
+import type { CommandReceipt, CommandReturn, SourceCapabilities, SourceHealth, TwinCommand, TwinEvent, TwinSource } from './types';
+import type { CompiledAssetMapping } from './assetMapping';
+
+export interface RemoteSourceOptions { mapping?: CompiledAssetMapping }
+const MAPPING_READ_ONLY = '资产映射为只读接入，设备操作已停用';
 import {
   boundedReason, DiagnosticReporter, MAX_PACKET_CHARS, validateAssetPatch, validateCommand,
   validateElevatorAsset, validateSnapshot, validateTwinEvent
@@ -12,7 +16,13 @@ abstract class RemoteSource implements TwinSource {
   private healthSubs = new Set<(health: SourceHealth) => void>();
   private state: SourceHealth;
   private diagnostics = new DiagnosticReporter(text => this.emit({ kind: 'log', text }));
-  constructor(readonly kind: 'ws' | 'rest') { this.state = { kind, status: 'idle' }; }
+  private readonly mapping?: CompiledAssetMapping;
+  readonly capabilities: SourceCapabilities;
+  constructor(readonly kind: 'ws' | 'rest' | 'unknown', options: RemoteSourceOptions = {}) {
+    this.state = { kind, status: 'idle' };
+    this.mapping = options.mapping;
+    this.capabilities = Object.freeze(this.mapping ? { readOnly: true, reason: MAPPING_READ_ONLY } : { readOnly: false });
+  }
   get health(): SourceHealth { return { ...this.state }; }
   onEvent(cb: (event: TwinEvent) => void): () => void { this.events.add(cb); return () => { this.events.delete(cb); }; }
   onHealth(cb: (health: SourceHealth) => void): () => void { this.healthSubs.add(cb); return () => { this.healthSubs.delete(cb); }; }
@@ -29,17 +39,28 @@ abstract class RemoteSource implements TwinSource {
   protected reject(reason: string): void { this.setHealth('degraded', reason); this.diagnose(reason); }
   /** Store checks again; validating here prevents rejected IDs/types from looking like a good reception. */
   protected deliver(event: TwinEvent): boolean {
+    let normalized = event;
     if (event.kind === 'state' || event.kind === 'elevator') {
-      const id = event.kind === 'state' ? event.id : event.tel.id;
-      const info = store.assets.get(id);
+      const externalId = event.kind === 'state' ? event.id : event.tel.id;
+      const id = this.mapping ? this.mapping.resolve(externalId) : externalId;
+      if (this.mapping && !id) { this.reject('上报资产未配置显式映射'); return false; }
+      if (id && id !== externalId) normalized = event.kind === 'state'
+        ? { ...event, id }
+        : { ...event, tel: { ...event.tel, id } };
+      const info = store.assets.get(id ?? '');
       if (!info) { this.reject('上报资产未注册'); return false; }
       const checked = event.kind === 'state' ? validateAssetPatch(info, event.state) : validateElevatorAsset(info, event.tel);
       if (!checked.ok) { this.reject(checked.reason); return false; }
     }
-    this.emit(event);
+    this.emit(normalized);
     return true;
   }
-  injectAlarm(_on: boolean): CommandReceipt { return { status: 'failed', reason: '远端未定义安全演练契约，不支持消防演练' }; }
+  protected readOnlyReceipt(): CommandReceipt | undefined {
+    return this.capabilities.readOnly ? { status: 'failed', reason: this.capabilities.reason ?? MAPPING_READ_ONLY } : undefined;
+  }
+  injectAlarm(_on: boolean): CommandReceipt {
+    return this.readOnlyReceipt() ?? { status: 'failed', reason: '远端未定义安全演练契约，不支持消防演练' };
+  }
   abstract start(): void;
   abstract stop(): void;
   abstract command(command: TwinCommand): CommandReturn;
@@ -51,7 +72,7 @@ export class WsTwinSource extends RemoteSource {
   private active = false;
   private generation = 0;
   private reconnect: ReturnType<typeof setTimeout> | null = null;
-  constructor(private url: string) { super('ws'); this.label = `WebSocket ${url}`; }
+  constructor(private url: string, options: RemoteSourceOptions = {}) { super('ws', options); this.label = `WebSocket ${url}`; }
 
   start(): void {
     if (this.active) return;
@@ -72,6 +93,8 @@ export class WsTwinSource extends RemoteSource {
     this.setHealth('stopped');
   }
   command(input: TwinCommand): CommandReceipt {
+    const readOnly = this.readOnlyReceipt();
+    if (readOnly) return readOnly;
     const command = validateCommand(input, store.assets);
     if (!command.ok) return { status: 'failed', reason: command.reason };
     if (command.value.type === 'alarm.drill') return this.injectAlarm(command.value.on);
@@ -165,8 +188,8 @@ export class RestTwinSource extends RemoteSource {
   private requests = new Set<PendingRequest>();
   private readonly pollMs: number;
   private readonly timeoutMs: number;
-  constructor(private baseUrl: string, pollMs = 3000, timeoutMs = 10000) {
-    super('rest');
+  constructor(private baseUrl: string, pollMs = 3000, timeoutMs = 10000, options: RemoteSourceOptions = {}) {
+    super('rest', options);
     this.label = `REST ${baseUrl}`;
     this.pollMs = Number.isFinite(pollMs) && pollMs > 0 ? Math.min(pollMs, 2_147_483_647) : 3000;
     this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 2_147_483_647) : 10000;
@@ -187,6 +210,8 @@ export class RestTwinSource extends RemoteSource {
     this.setHealth('stopped');
   }
   command(input: TwinCommand): CommandReturn {
+    const readOnly = this.readOnlyReceipt();
+    if (readOnly) return readOnly;
     const command = validateCommand(input, store.assets);
     if (!command.ok) return { status: 'failed', reason: command.reason };
     if (command.value.type === 'alarm.drill') return this.injectAlarm(command.value.on);
@@ -275,8 +300,10 @@ export class RestTwinSource extends RemoteSource {
 export class UnavailableTwinSource extends RemoteSource {
   readonly label: string;
   private reason: string;
-  constructor(kind: 'ws' | 'rest', reason: string) {
-    super(kind); this.label = kind === 'ws' ? 'WebSocket（配置错误）' : 'REST（配置错误）'; this.reason = boundedReason(reason);
+  constructor(kind: 'ws' | 'rest' | 'unknown', reason: string) {
+    super(kind);
+    this.label = kind === 'ws' ? 'WebSocket（配置错误）' : kind === 'rest' ? 'REST（配置错误）' : '数据源（配置错误）';
+    this.reason = boundedReason(reason);
   }
   start(): void { this.setHealth('degraded', this.reason); }
   stop(): void { this.setHealth('stopped', this.reason); }
