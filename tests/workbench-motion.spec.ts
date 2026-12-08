@@ -35,7 +35,7 @@ async function fixture(page: Page, reducedMotion: 'reduce' | 'no-preference' = '
       { id: 'A', name: 'A座 · 研发中心', desc: '研发办公', floors: 8 },
       { id: 'B', name: 'B座 · 数据中心', desc: '数据机房', floors: 4 }
     ]);
-    hud.positionBuildingLabel('A', 700, 470, true);
+    hud.positionBuildingLabels([{ id: 'A', x: 700, y: 470, visible: true }], { left: 254, top: 70, right: innerWidth, bottom: innerHeight - 32, width: innerWidth - 254, height: innerHeight - 102 });
   });
   await page.waitForTimeout(250);
 }
@@ -195,6 +195,137 @@ test('楼栋四角定位框可由悬停与键盘触发，不替换指针也不�
   await expect(label).toHaveAttribute('aria-pressed', 'true');
   await page.waitForTimeout(250);
   expect(await frame.evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length)).toBe(0);
+});
+
+async function crowdedLabels(page: Page, compact = false) {
+  await fixture(page, 'reduce');
+  await page.evaluate(compact => {
+    const hud = window.__motionHud;
+    hud.setBuildings(['A', 'B', 'C', 'D'].map(id => ({ id, name: `${id}座 · 综合办公中心`, desc: '办公', floors: 8 })));
+    if (compact) {
+      const root = document.querySelector<HTMLElement>('#ui')!;
+      root.style.width = '170px';
+      root.style.height = '180px';
+      for (const el of root.querySelectorAll<HTMLElement>('.scene-top,.scene-time,.topbar,.statusbar,.space-nav')) el.hidden = true;
+    }
+    const canvas = compact ? { left: 0, top: 0, right: 170, bottom: 180, width: 170, height: 180 } : { left: 254, top: 70, right: innerWidth, bottom: innerHeight - 32, width: innerWidth - 254, height: innerHeight - 102 };
+    hud.positionBuildingLabels(['A', 'B', 'C', 'D'].map(id => ({ id, x: compact ? 85 : 700, y: compact ? 110 : 470, visible: true })), canvas);
+  }, compact);
+}
+
+async function labelProblems(page: Page) {
+  return page.evaluate(() => {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-map-building]')];
+    const boxes = buttons.map(el => ({ id: el.dataset.mapBuilding!, box: el.getBoundingClientRect(), el }));
+    const problems: string[] = [];
+    if (buttons.map(button => button.dataset.mapBuilding).join(',') !== 'A,B,C,D') problems.push('missing A/B/C/D native buttons');
+    for (const { id, box, el } of boxes) {
+      if (el.hidden || box.width < 44 || box.height < 44) problems.push(`${id}: target ${box.width}×${box.height}`);
+      if (document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('[data-map-building]') !== el) problems.push(`${id}: center blocked`);
+    }
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i].box, b = boxes[j].box;
+      const gap = Math.max(b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom);
+      if (gap < 30) problems.push(`${boxes[i].id}/${boxes[j].id}: gap ${gap}`);
+    }
+    return problems;
+  });
+}
+
+test('[campus-layout] 复核 有效的HUD中间条带不应误判为代号溢出', async ({ page }) => {
+  await fixture(page, 'reduce');
+  const result = await page.evaluate(async () => {
+    const { layoutBuildingLabels } = await import('/src/ui/label-layout.ts');
+    return layoutBuildingLabels([{ id: 'A', x: 200, y: 230, width: 100, height: 44, visible: true }],
+      { left: 0, top: 0, right: 400, bottom: 400 },
+      [{ left: 0, top: 0, right: 400, bottom: 100 }, { left: 0, top: 200, right: 400, bottom: 400 }]);
+  });
+  expect(result.codes).toBe(false);
+  expect(result.overflow).toBe(false);
+  expect(result.placements).toHaveLength(1);
+  expect(result.placements[0].top).toBeGreaterThanOrEqual(114);
+  expect(result.placements[0].top + 44).toBeLessThanOrEqual(186);
+});
+
+test('[campus-layout] 复核 304×100安全条带允许四个44px代号单行排列', async ({ page }) => {
+  await fixture(page, 'reduce');
+  const result = await page.evaluate(async () => {
+    const { layoutBuildingLabels } = await import('/src/ui/label-layout.ts');
+    return layoutBuildingLabels(['A', 'B', 'C', 'D'].map(id => ({ id, x: 152, y: 50, width: 110, height: 44, visible: true })),
+      { left: 0, top: 0, right: 304, bottom: 100 }, []);
+  });
+  expect(result.codes).toBe(true);
+  expect(result.overflow).toBe(false);
+  expect(result.placements.map(p => p.id)).toEqual(['A', 'B', 'C', 'D']);
+  for (const p of result.placements) {
+    expect(p.left).toBeGreaterThanOrEqual(14);
+    expect(p.left + p.width).toBeLessThanOrEqual(290);
+    expect(p.top).toBeGreaterThanOrEqual(14);
+    expect(p.top + p.height).toBeLessThanOrEqual(86);
+  }
+});
+
+test('[campus-layout] 重合屋顶锚点的四个原生标签仍可直接命中并保持节点', async ({ page }) => {
+  await crowdedLabels(page);
+  await expect.poll(() => labelProblems(page)).toEqual([]);
+  const sameNodes = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('[data-map-building]')];
+    window.__motionHud.positionBuildingLabels(['A', 'B', 'C', 'D'].map(id => ({ id, x: 702, y: 472, visible: true })), { left: 254, top: 70, right: innerWidth, bottom: innerHeight - 32, width: innerWidth - 254, height: innerHeight - 102 });
+    return buttons.every((button, i) => button === document.querySelectorAll('[data-map-building]')[i]);
+  });
+  expect(sameNodes).toBe(true);
+  await expect.poll(() => labelProblems(page)).toEqual([]);
+});
+
+test('[campus-layout] 极窄安全区域用同一批44px代号按钮降级而不删除入口', async ({ page }) => {
+  await crowdedLabels(page, true);
+  await expect.poll(() => labelProblems(page)).toEqual([]);
+  for (const id of ['A', 'B', 'C', 'D']) {
+    const label = page.locator(`[data-map-building="${id}"]`);
+    await expect(label).toHaveAccessibleName(`进入 ${id}座 · 综合办公中心`);
+    expect((await label.innerText()).trim()).toBe(id);
+    const box = (await label.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(170);
+    expect(box.y + box.height).toBeLessThanOrEqual(180);
+  }
+});
+
+test('[campus-layout] 不足两行的极限区域保留可滚动的同批原生入口', async ({ page }) => {
+  await crowdedLabels(page, true);
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('#ui')!.style.height = '100px';
+    window.__motionHud.positionBuildingLabels(['A', 'B', 'C', 'D'].map(id => ({ id, x: 85, y: 50, visible: true })),
+      { left: 0, top: 0, right: 170, bottom: 100, width: 170, height: 100 });
+  });
+  await expect(page.locator('[data-map-building]')).toHaveCount(4);
+  for (const id of ['A', 'B', 'C', 'D']) {
+    await page.keyboard.press('Tab');
+    const label = page.locator(`[data-map-building="${id}"]`);
+    await expect(label).toBeFocused();
+    expect(await label.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 44 && r.height >= 44 && r.top >= 0 && r.bottom <= 100 &&
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('[data-map-building]') === el;
+    })).toBe(true);
+  }
+});
+
+test('[campus-layout] 标签避让后非交互连接点仍停在真实屋顶投影', async ({ page }) => {
+  await crowdedLabels(page);
+  const overlay = page.locator('.map-connectors');
+  await expect(overlay).toHaveAttribute('aria-hidden', 'true');
+  expect(await overlay.evaluate(el => getComputedStyle(el).pointerEvents)).toBe('none');
+  await expect(overlay.locator('circle')).toHaveCount(4);
+  const points = await overlay.locator('circle').evaluateAll(nodes => nodes.map(node => [Number(node.getAttribute('cx')), Number(node.getAttribute('cy'))]));
+  expect(points).toEqual([[700, 470], [700, 470], [700, 470], [700, 470]]);
+  await expect(overlay.locator('line')).toHaveCount(4);
+  const lines = await overlay.locator('line').evaluateAll(nodes => nodes.map(node => ['x1', 'y1', 'x2', 'y2'].map(key => Number(node.getAttribute(key)))));
+  for (const line of lines) {
+    expect(line.every(Number.isFinite)).toBe(true);
+    expect(line.slice(2)).toEqual([700, 470]);
+  }
 });
 
 test('资产数字仅在真实变化时滚动，初始和相同值静止且DOM文本不重复', async ({ page }) => {

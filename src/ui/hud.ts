@@ -6,6 +6,15 @@ import { escapeHtml, tooltipContent } from './html';
 import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
 import { FLOOR_PROGRAMS, createInteriorPlan } from '../world/interior-plan';
 import { animateEntry, animateListInsert, capturePositions, createSelectionIndicator, installWarmTooltips, setRollingText } from './motion';
+import { layoutBuildingLabels, type BuildingLabelAnchor, type LabelRect } from './label-layout';
+
+export interface HudSceneLayout {
+  revision: number;
+  origin: { x: number; y: number };
+  safe: LabelRect;
+  obstacles: LabelRect[];
+}
+export interface CanvasRect extends LabelRect { width: number; height: number }
 
 export interface HudCallbacks {
   onBuilding(id: string): void;
@@ -21,6 +30,7 @@ export interface HudCallbacks {
   /** Camera-distance multiplier: below 1 zooms in, above 1 zooms out. */
   onZoom?(factor: number): void;
   onWorkspace?(section: 'search' | 'bookmarks' | 'events'): void;
+  onLayout?(): void;
 }
 
 export interface HudBldItem {
@@ -43,7 +53,8 @@ export interface Hud {
   setSource(label: string, health?: SourceHealth): void;
   setFps(n: number): void;
   setStats(items: { label: string; value: string }[]): void;
-  positionBuildingLabel(id: string, x: number, y: number, visible: boolean): void;
+  sceneLayout(canvas: CanvasRect): HudSceneLayout;
+  positionBuildingLabels(anchors: readonly BuildingLabelAnchor[], canvas: CanvasRect, clearance?: readonly LabelRect[]): void;
   setView(view: 'perspective' | 'top'): void;
   setExploded(on: boolean): void;
   setRoom(id: string): void;
@@ -53,7 +64,14 @@ export interface Hud {
 }
 
 type Mode = 'campus' | 'building' | 'floor';
-interface MapLabel { button: HTMLButtonElement; projectedVisible: boolean }
+interface MapLabel {
+  button: HTMLButtonElement;
+  line: SVGLineElement;
+  dot: SVGCircleElement;
+  projectedVisible: boolean;
+  size?: { width: number; height: number };
+  previous?: { dx: number; dy: number };
+}
 
 const KIND_LABEL: Record<BuildingKind, string> = {
   office: '研发办公', datacenter: '数据机房', lab: '综合办公', hall: '会议空间'
@@ -106,7 +124,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       </div>
     </aside>
 
-    <div class="map-labels" id="map-labels" role="group" aria-label="园区楼栋"></div>
+    <div class="map-labels" id="map-labels" role="group" aria-label="园区楼栋"><svg class="map-connectors" aria-hidden="true" focusable="false"></svg></div>
     <div class="scene-top">
       <section class="scene-heading" aria-label="当前空间">
         <nav class="crumb" id="crumb" aria-label="空间路径"></nav>
@@ -146,6 +164,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const $ = <T extends HTMLElement = HTMLElement>(id: string): T => root.querySelector<T>(`#${id}`)!;
   const bldList = $('bld-list');
   const labelContainer = $('map-labels');
+  const connectors = labelContainer.querySelector<SVGSVGElement>('.map-connectors')!;
   const dock = $('floor-dock');
   const floorButtons = $('floor-buttons');
   const crumb = $('crumb');
@@ -201,15 +220,93 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   floorBoundsObserver.observe(floorButtons);
 
   const sceneTop = root.querySelector<HTMLElement>('.scene-top')!;
+  const sceneTime = root.querySelector<HTMLElement>('.scene-time')!;
+  let layoutDirty = true, sizesDirty = true;
+  let layoutCanvas = '', layoutKey = '';
+  let layoutSnapshot: HudSceneLayout | undefined;
+  const invalidateLayout = (): void => { layoutDirty = true; cb.onLayout?.(); };
   const syncSceneBounds = (): void => {
     const bottom = sceneTop.getBoundingClientRect().bottom - root.getBoundingClientRect().top;
-    root.style.setProperty('--scene-top-bottom', `${bottom.toFixed(1)}px`);
+    const value = `${bottom.toFixed(1)}px`;
+    if (root.style.getPropertyValue('--scene-top-bottom') !== value) root.style.setProperty('--scene-top-bottom', value);
+    invalidateLayout();
   };
-  // Keep the mobile inspector below the actual, reflowing heading/tools/drill region.
-  // This tracks content and viewport changes, not the renderer's animation loop.
-  const boundsObserver = new ResizeObserver(syncSceneBounds);
-  boundsObserver.observe(sceneTop);
-  boundsObserver.observe(root);
+  const boundsObserver = new ResizeObserver(entries => {
+    if (entries.some(entry => entry.target === root)) sizesDirty = true;
+    syncSceneBounds();
+  });
+  for (const el of [sceneTop, sceneTime, root, dock, detail]) boundsObserver.observe(el);
+  const labelObserver = new ResizeObserver(entries => {
+    if (labelContainer.dataset.layout === 'codes') return;
+    for (const entry of entries) {
+      const button = entry.target as HTMLButtonElement;
+      const label = mapLabels.get(button.dataset.mapBuilding!);
+      const size = entry.borderBoxSize[0];
+      if (!label || button.hidden || !size?.inlineSize || !size.blockSize) continue;
+      if (!label.size || Math.abs(label.size.width - size.inlineSize) > .1 || Math.abs(label.size.height - size.blockSize) > .1) {
+        sizesDirty = true;
+        layoutDirty = true;
+      }
+    }
+  });
+  void document.fonts.ready.then(() => { sizesDirty = true; invalidateLayout(); });
+
+  const readSceneLayout = (canvas: CanvasRect): HudSceneLayout => {
+    const canvasKey = `${canvas.left},${canvas.top},${canvas.right},${canvas.bottom}`;
+    if (!layoutDirty && !sizesDirty && layoutSnapshot && canvasKey === layoutCanvas) return layoutSnapshot;
+    const origin = root.getBoundingClientRect();
+    const obstacles: LabelRect[] = [];
+    let top: DOMRect | undefined, time: DOMRect | undefined;
+    for (const el of [sceneTop, sceneTime, dock, detail]) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      obstacles.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      if (el === sceneTop) top = r;
+      if (el === sceneTime) time = r;
+    }
+    const safe = { left: Math.max(canvas.left, origin.left) + 8, top: Math.max(canvas.top, origin.top) + 8,
+      right: Math.min(canvas.right, origin.right) - 8, bottom: Math.min(canvas.bottom, origin.bottom) - 8 };
+    if (curMode === 'campus') {
+      if (getComputedStyle(root).getPropertyValue('--campus-column').trim() === '1') {
+        safe.left = Math.max(safe.left, top ? top.right + 12 : safe.left, time ? time.right + 12 : safe.left);
+      } else {
+        if (top) safe.top = Math.max(safe.top, top.bottom + 8);
+        if (time) safe.bottom = Math.min(safe.bottom, time.top - 8);
+      }
+    }
+    if (sizesDirty) {
+      const previousLayout = labelContainer.dataset.layout;
+      labelContainer.dataset.layout = 'full';
+      const previous = [...mapLabels.values()].map(label => {
+        const state = { label, hidden: label.button.hidden, visibility: label.button.style.visibility };
+        label.button.style.visibility = 'hidden';
+        label.button.hidden = false;
+        return state;
+      });
+      for (const { label } of previous) {
+        const r = label.button.getBoundingClientRect();
+        if (r.width && r.height) label.size = { width: r.width, height: r.height };
+      }
+      for (const { label, hidden, visibility } of previous) {
+        label.button.hidden = hidden;
+        label.button.style.visibility = visibility;
+      }
+      if (previousLayout) labelContainer.dataset.layout = previousLayout;
+      else delete labelContainer.dataset.layout;
+      sizesDirty = false;
+    }
+    const key = JSON.stringify([origin.left, origin.top, safe, obstacles]);
+    const revision = (layoutSnapshot?.revision ?? 0) + Number(key !== layoutKey);
+    layoutSnapshot = { revision, origin: { x: origin.left, y: origin.top }, safe, obstacles };
+    layoutKey = key;
+    layoutCanvas = canvasKey;
+    layoutDirty = false;
+    return layoutSnapshot;
+  };
+  const writeAttribute = (el: SVGElement, name: string, value: number): void => {
+    const text = value.toFixed(1);
+    if (el.getAttribute(name) !== text) el.setAttribute(name, text);
+  };
 
 
   const setNavOpen = (open: boolean, restoreFocus = false): void => {
@@ -323,6 +420,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const updateLabels = (): void => {
     for (const [id, label] of mapLabels) {
       label.button.hidden = curMode === 'floor' || !label.projectedVisible;
+      label.line.style.display = label.dot.style.display = label.button.hidden ? 'none' : '';
       label.button.classList.toggle('active', id === curBld);
       label.button.setAttribute('aria-pressed', String(id === curBld));
       const interior = curMode === 'building' && id === curBld;
@@ -457,8 +555,10 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     setBuildings(items) {
       bldItems = items.map((item) => ({ ...item }));
       bldList.replaceChildren();
-      labelContainer.replaceChildren();
+      for (const label of mapLabels.values()) { labelObserver.unobserve(label.button); label.button.remove(); }
+      connectors.replaceChildren();
       mapLabels.clear();
+      sizesDirty = true;
       bldList.setAttribute('aria-busy', 'false');
       $('building-count').textContent = String(items.length);
       $('floor-count').textContent = String(items.reduce((sum, b) => sum + b.floors, 0));
@@ -495,11 +595,19 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         label.innerHTML = `<span class="map-primary"><b class="map-code">${escapeHtml(b.id)}</b><span>${escapeHtml(shortName(b.name))}</span></span><span class="map-meta">${escapeHtml(b.floors)} 层</span><span class="target-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></span>`;
         label.addEventListener('click', () => cb.onBuilding(b.id));
         labelContainer.appendChild(label);
-        mapLabels.set(b.id, { button: label, projectedVisible: false });
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        line.dataset.mapAnchor = dot.dataset.mapAnchor = b.id;
+        dot.setAttribute('r', '2');
+        line.style.display = dot.style.display = 'none';
+        connectors.append(line, dot);
+        mapLabels.set(b.id, { button: label, line, dot, projectedVisible: false });
+        labelObserver.observe(label);
       });
       renderContext();
     },
     setContext(mode, buildingId, floorIdx) {
+      if (curMode !== mode || curBld !== buildingId) for (const label of mapLabels.values()) label.previous = undefined;
       curMode = mode;
       curBld = mode === 'campus' ? undefined : buildingId;
       curFloor = mode === 'floor' ? floorIdx : undefined;
@@ -510,6 +618,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       detail.replaceChildren(el);
       detail.hidden = false;
       root.classList.add('has-detail', 'detail-open');
+      invalidateLayout();
       animateEntry(el, 'workbench:detail');
     },
     hideDetail() {
@@ -517,6 +626,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       detail.hidden = true;
       detail.replaceChildren();
       root.classList.remove('has-detail', 'detail-open');
+      invalidateLayout();
       if (hadFocus) {
         const target = floorButtons.querySelector<HTMLButtonElement>('.active') ?? crumb.querySelector<HTMLButtonElement>('[data-l="bld"]') ?? crumb.querySelector<HTMLButtonElement>('[data-l="home"]');
         target?.focus({ preventScroll: true });
@@ -600,15 +710,59 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       stats.replaceChildren(...rows);
       for (const [value, text] of updates) setRollingText(value, text);
     },
-    positionBuildingLabel(id, x, y, visible) {
-      const label = mapLabels.get(id);
-      if (!label) return;
-      label.projectedVisible = visible && Number.isFinite(x) && Number.isFinite(y);
-      if (label.projectedVisible) {
-        label.button.style.left = `${x.toFixed(1)}px`;
-        label.button.style.top = `${y.toFixed(1)}px`;
+    sceneLayout: readSceneLayout,
+    positionBuildingLabels(anchors, canvas, clearance) {
+      const layout = readSceneLayout(canvas);
+      const inputs = [];
+      for (const [id, label] of mapLabels) {
+        const anchor = anchors.find(entry => entry.id === id);
+        label.projectedVisible = Boolean(anchor?.visible && Number.isFinite(anchor.x) && Number.isFinite(anchor.y));
+        label.button.hidden = curMode === 'floor' || !label.projectedVisible;
+        const display = label.button.hidden ? 'none' : '';
+        if (label.line.style.display !== display) label.line.style.display = label.dot.style.display = display;
+        if (label.button.hidden || !anchor) continue;
+        inputs.push({ ...anchor, ...(label.size ?? { width: 44, height: 44 }), previous: label.previous });
       }
-      label.button.hidden = curMode === 'floor' || !label.projectedVisible;
+      const result = layoutBuildingLabels(inputs, layout.safe, layout.obstacles, clearance);
+      const kind = result.codes ? 'codes' : 'full';
+      if (labelContainer.dataset.layout !== kind) labelContainer.dataset.layout = kind;
+      if (result.clearanceRelaxed) labelContainer.dataset.clearance = 'relaxed';
+      else if (labelContainer.dataset.clearance) delete labelContainer.dataset.clearance;
+      if (result.overflow) {
+        labelContainer.dataset.overflow = 'true';
+        const values = { left: layout.safe.left - layout.origin.x, top: layout.safe.top - layout.origin.y,
+          width: Math.max(0, layout.safe.right - layout.safe.left), height: Math.max(0, layout.safe.bottom - layout.safe.top) };
+        for (const [key, value] of Object.entries(values)) {
+          const text = `${value.toFixed(1)}px`, name = `--label-rack-${key}`;
+          if (labelContainer.style.getPropertyValue(name) !== text) labelContainer.style.setProperty(name, text);
+        }
+        for (const label of mapLabels.values()) label.previous = undefined;
+        return;
+      }
+      if (labelContainer.dataset.overflow) delete labelContainer.dataset.overflow;
+      for (const p of result.placements) {
+        const label = mapLabels.get(p.id)!;
+        const anchor = anchors.find(entry => entry.id === p.id)!;
+        const x = `${(p.left + p.width / 2 - layout.origin.x).toFixed(1)}px`;
+        const y = `${(p.top + p.height - layout.origin.y).toFixed(1)}px`;
+        if (label.button.style.left !== x) label.button.style.left = x;
+        if (label.button.style.top !== y) label.button.style.top = y;
+        label.previous = result.codes ? undefined : { dx: p.left - (anchor.x - p.width / 2), dy: p.top - (anchor.y - p.height - 10) };
+        let edgeX = Math.max(p.left, Math.min(p.left + p.width, anchor.x));
+        let edgeY = Math.max(p.top, Math.min(p.top + p.height, anchor.y));
+        if (anchor.x > p.left && anchor.x < p.left + p.width && anchor.y > p.top && anchor.y < p.top + p.height) {
+          const edges = [anchor.x - p.left, p.left + p.width - anchor.x, anchor.y - p.top, p.top + p.height - anchor.y];
+          const nearest = edges.indexOf(Math.min(...edges));
+          if (nearest < 2) edgeX = nearest === 0 ? p.left : p.left + p.width;
+          else edgeY = nearest === 2 ? p.top : p.top + p.height;
+        }
+        writeAttribute(label.line, 'x1', edgeX - layout.origin.x);
+        writeAttribute(label.line, 'y1', edgeY - layout.origin.y);
+        writeAttribute(label.line, 'x2', anchor.x - layout.origin.x);
+        writeAttribute(label.line, 'y2', anchor.y - layout.origin.y);
+        writeAttribute(label.dot, 'cx', anchor.x - layout.origin.x);
+        writeAttribute(label.dot, 'cy', anchor.y - layout.origin.y);
+      }
     },
     setView(view) {
       syncView(view);

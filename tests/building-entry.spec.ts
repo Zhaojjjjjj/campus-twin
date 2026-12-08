@@ -1,6 +1,12 @@
 import { test, expect, type Page } from '@playwright/test';
 
 const ids = ['A', 'B', 'C', 'D'];
+const nativeLabelInfo = [
+  { id: 'A', name: '研发中心', fullName: 'A座 · 研发中心', floors: 8 },
+  { id: 'B', name: '数据中心', fullName: 'B座 · 数据中心', floors: 4 },
+  { id: 'C', name: '综合办公', fullName: 'C座 · 综合办公', floors: 6 },
+  { id: 'D', name: '会议中心', fullName: 'D座 · 会议中心', floors: 2 }
+] as const;
 
 async function ready(page: Page) {
   await page.goto('/');
@@ -29,6 +35,78 @@ async function expectInterior(page: Page, id: string) {
     .filter(b => b.group.visible)
     .flatMap(b => b.floors.filter(f => f.group.visible && f.interior.visible).map(f => ({ building: b.cfg.id, floor: f.group.name }))));
   expect(visible).toEqual([{ building: id, floor: `floor-${id}-1` }]);
+}
+
+async function afterRender(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+async function expectNativeLabelSemantics(page: Page, selected?: string) {
+  const native = page.locator('[data-map-building]');
+  await expect(native).toHaveCount(4);
+  expect(await native.evaluateAll(labels => labels.map(label => ({
+    id: (label as HTMLElement).dataset.mapBuilding, tag: label.tagName,
+    type: label.getAttribute('type'), tabIndex: (label as HTMLElement).tabIndex
+  })))).toEqual(nativeLabelInfo.map(({ id }) => ({ id, tag: 'BUTTON', type: 'button', tabIndex: 0 })));
+  for (const info of nativeLabelInfo) {
+    const label = page.locator(`[data-map-building="${info.id}"]`);
+    const current = info.id === selected;
+    const accessibleName = `进入 ${info.fullName}${current ? ' 1F 室内' : ''}`;
+    await expect(label).toHaveAttribute('aria-label', accessibleName);
+    await expect(label).toHaveAttribute('aria-pressed', String(current));
+    await expect(label).toBeEnabled();
+    await expect(label).toContainText(info.name);
+    await expect(label).toContainText(new RegExp(`${info.floors}\\s*层`));
+    if (await label.isVisible()) await expect(label).toHaveAccessibleName(accessibleName);
+  }
+}
+
+async function expectViewportContained(page: Page) {
+  const result = await page.evaluate(() => ({
+    document: document.documentElement.scrollWidth <= innerWidth,
+    body: document.body.scrollWidth <= innerWidth,
+    outsideLabels: [...document.querySelectorAll<HTMLElement>('[data-map-building]')]
+      .filter(label => label.getClientRects().length)
+      .filter(label => {
+        const rect = label.getBoundingClientRect();
+        return rect.left < 0 || rect.right > innerWidth || rect.top < 0 || rect.bottom > innerHeight;
+      }).map(label => label.dataset.mapBuilding)
+  }));
+  expect(result).toEqual({ document: true, body: true, outsideLabels: [] });
+}
+
+async function nativeLabelCenter(page: Page, id: string) {
+  await afterRender(page);
+  const label = page.locator(`[data-map-building="${id}"]`);
+  await expect(label).toBeVisible();
+  const rect = await label.boundingBox();
+  expect(rect, `${id}: native label must supply the actual touch coordinates`).not.toBeNull();
+  const point = { x: rect!.x + rect!.width / 2, y: rect!.y + rect!.height / 2 };
+  const viewport = page.viewportSize()!;
+  expect(point.x).toBeGreaterThan(0);
+  expect(point.x).toBeLessThan(viewport.width);
+  expect(point.y).toBeGreaterThan(0);
+  expect(point.y).toBeLessThan(viewport.height);
+  return point;
+}
+
+async function tabToNativeLabel(page: Page, id: string) {
+  const seen: string[] = [];
+  const focusTrail: string[] = [];
+  // Real native Tab traversal from startup focus: no focus(), tabindex rewrite,
+  // synthetic focus event, mouse click, or sidebar fallback to reach a label.
+  for (let step = 0; step < 32; step++) {
+    await page.keyboard.press('Tab');
+    const active = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      return { label: el?.dataset.mapBuilding, description: el?.id || el?.getAttribute('aria-label') || el?.tagName || 'none' };
+    });
+    focusTrail.push(active.description);
+    if (active.label) seen.push(active.label);
+    if (active.label === id || seen.length > ids.length) break;
+  }
+  expect(seen, `Native Tab order to ${id}; focus trail: ${focusTrail.join(' -> ')}`).toEqual(ids.slice(0, ids.indexOf(id) + 1));
+  await expect(page.locator(`[data-map-building="${id}"]`)).toBeFocused();
 }
 
 for (const route of ['model', 'label', 'sidebar'] as const) {
@@ -102,5 +180,79 @@ test('双击三维建筑后显示室内，不会被双击回调重新切回外�
     await page.mouse.dblclick(point.x, point.y, { delay: 80 });
     await expectInterior(page, id);
     await page.getByRole('button', { name: '园区总览', exact: true }).click();
+  }
+});
+
+test.describe('390×844 原生楼栋标签真实触摸', () => {
+  // The Playwright page fixture owns an isolated temporary context, never a daily profile/CDP page.
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  for (const info of nativeLabelInfo) {
+    test(`[campus-layout] 触摸${info.id}原生标签中心进入正确楼栋，可见当前标签再次触摸进入1F`, async ({ page }) => {
+      await ready(page);
+      await expect(page.locator('[data-map-building]:visible')).toHaveCount(4);
+      await expectNativeLabelSemantics(page);
+      await expectViewportContained(page);
+      const center = await nativeLabelCenter(page, info.id);
+      // Coordinate input deliberately has no locator auto-scroll/force or sidebar fallback.
+      // If C/D overlap sends the real tap to a neighbour, the building assertions must fail.
+      await page.touchscreen.tap(center.x, center.y);
+      await expect(page.locator('#ui')).toHaveAttribute('data-mode', 'building');
+      await expect(page.locator('#scene-title')).toHaveText(info.fullName);
+      await expect(page.locator(`.bld-item[data-id="${info.id}"]`)).toHaveAttribute('aria-pressed', 'true');
+      await afterRender(page);
+      await expectNativeLabelSemantics(page, info.id);
+      await expectViewportContained(page);
+      const current = page.locator(`[data-map-building="${info.id}"]`);
+      // A legitimately hidden roof label is not replaced by a different entry route.
+      // When visible, its advertised second activation must open this building's real 1F.
+      if (await current.isVisible()) {
+        await expect(current).toHaveAccessibleName(`进入 ${info.fullName} 1F 室内`);
+        const again = await nativeLabelCenter(page, info.id);
+        await page.touchscreen.tap(again.x, again.y);
+        await expectInterior(page, info.id);
+        await expect(current).toBeHidden();
+        await expectViewportContained(page);
+      }
+    });
+  }
+});
+
+test.describe('390×844 原生楼栋标签键盘', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('[campus-layout] 原生Tab按稳定A/B/C/D DOM顺序到达四个完整名称标签', async ({ page }) => {
+    await ready(page);
+    await expect(page.locator('[data-map-building]:visible')).toHaveCount(4);
+    await expectNativeLabelSemantics(page);
+    await tabToNativeLabel(page, 'D');
+    await expect(page.locator('#ui')).toHaveAttribute('data-mode', 'campus');
+    await expectViewportContained(page);
+  });
+
+  // One short route per key/building, rather than an eight-navigation timeout-prone loop.
+  for (const key of ['Enter', 'Space']) for (const info of nativeLabelInfo) {
+    test(`[campus-layout] Tab后${key}激活${info.id}进入正确楼栋，当前标签可再次进入1F`, async ({ page }) => {
+      await ready(page);
+      await expect(page.locator('[data-map-building]:visible')).toHaveCount(4);
+      await expectNativeLabelSemantics(page);
+      await tabToNativeLabel(page, info.id);
+      await page.keyboard.press(key);
+      await expect(page.locator('#ui')).toHaveAttribute('data-mode', 'building');
+      await expect(page.locator('#scene-title')).toHaveText(info.fullName);
+      await expect(page.locator(`.bld-item[data-id="${info.id}"]`)).toHaveAttribute('aria-pressed', 'true');
+      await afterRender(page);
+      await expectNativeLabelSemantics(page, info.id);
+      await expectViewportContained(page);
+      const current = page.locator(`[data-map-building="${info.id}"]`);
+      if (await current.isVisible()) {
+        await expect(current).toBeFocused();
+        await expect(current).toHaveAccessibleName(`进入 ${info.fullName} 1F 室内`);
+        await page.keyboard.press(key);
+        await expectInterior(page, info.id);
+        await expect(current).toBeHidden();
+        await expectViewportContained(page);
+      }
+    });
   }
 });
