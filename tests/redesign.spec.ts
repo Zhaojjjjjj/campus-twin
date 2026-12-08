@@ -461,7 +461,7 @@ for (const [width, height] of campusViewports) {
 }
 
 for (const [width, height, view] of [[390, 844, '透视'], [812, 375, '俯视']] as const) {
-  test(`[campus-layout] ${width}×${height}${view}时间不改构图，离开园区后相机offset禁用`, async ({ page }) => {
+  test(`[campus-layout] ${width}×${height}${view}时间不改构图，楼栋清offset且楼层使用独立安全区`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await ready(page, campusHash(view));
     const before = (await observeCampus(page)).framing;
@@ -480,7 +480,11 @@ for (const [width, height, view] of [[390, 844, '透视'], [812, 375, '俯视']]
     expect((await observeCampus(page)).framing.offset?.enabled ?? false).toBe(false);
     await page.getByRole('button', { name: '进入 1F 室内', exact: true }).click();
     await expect(page.locator('#ui')).toHaveAttribute('data-mode', 'floor');
-    expect((await observeCampus(page)).framing.offset?.enabled ?? false).toBe(false);
+    const floor = await observeCampus(page);
+    expect(floor.framing.offset?.enabled).toBe(true);
+    expect(floor.framing.offset!.fullWidth).toBe(floor.canvas.width);
+    expect(floor.framing.offset!.fullHeight).toBe(floor.canvas.height);
+    expect(floor.framing.offset).not.toEqual(before.offset);
   });
 }
 

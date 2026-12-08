@@ -41,6 +41,319 @@ async function fixture(page: Page, reducedMotion: 'reduce' | 'no-preference' = '
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
+for (const { viewport, expanded } of [
+  { viewport: { width: 1440, height: 960 }, expanded: true },
+  { viewport: { width: 390, height: 844 }, expanded: false },
+  { viewport: { width: 812, height: 375 }, expanded: false }
+]) {
+  test(`摘要默认偏好与可访问展开目标 ${viewport.width}×${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await fixture(page);
+    const toggle = page.locator('.d-context .d-summary-toggle');
+    await expect(toggle).toHaveCount(1);
+    await expect(toggle).toHaveAttribute('aria-expanded', String(expanded));
+    await expect(toggle).toHaveText(expanded ? '收起完整信息' : '展开完整信息');
+    const result = await page.evaluate(() => {
+      const f = window.__incrementalDetail;
+      const button = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+      const scroll = f.el.querySelector<HTMLElement>('.d-scroll')!;
+      const second = document.createElement('div');
+      document.body.append(second);
+      f.render(second, f.info, f.state, f.buttons, () => {}, '模拟数据');
+      const secondScroll = second.querySelector<HTMLElement>('.d-scroll')!;
+      return {
+        summary: f.el.classList.contains('is-summary'),
+        expanded: f.el.dataset.detailExpanded,
+        target: Boolean(scroll.id) && button.getAttribute('aria-controls') === scroll.id && document.getElementById(scroll.id) === scroll,
+        unique: Boolean(secondScroll.id) && scroll.id !== secondScroll.id,
+        topLevel: [...f.el.children].map(child => child.className),
+        canvas: document.querySelectorAll('canvas').length
+      };
+    });
+    expect(result).toEqual({
+      summary: !expanded, expanded: String(expanded), target: true, unique: true,
+      topLevel: ['d-head', 'd-context', 'd-scroll', 'd-action-section'], canvas: 0
+    });
+  });
+}
+
+test('摘要切换和同设备遥测复用节点、档案与偏好，只安装一次委托', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveCount(1);
+  const result = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const selectors = ['.d-summary-toggle', '.d-primary-state', '.d-head', '.d-close', '.d-context', '.d-scroll', '.d-meta-details', '.d-meta-summary', '.d-action-section', '[data-act]'];
+    const nodes = selectors.map(selector => f.el.querySelector(selector));
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const meta = f.el.querySelector<HTMLDetailsElement>('.d-meta-details')!;
+    const before = { url: location.href, history: history.length };
+    const draw = () => f.render(f.el, f.info, { ...f.state!, on: false }, f.buttons, () => { f.calls.push('close'); }, '模拟数据', undefined, {
+      returnLabel: '返回结果', onReturn: () => { f.calls.push('return'); }, onShare: () => { f.calls.push('share'); }
+    });
+    toggle.click();
+    meta.open = true;
+    for (let i = 0; i < 5; i++) draw();
+    const expanded = toggle.getAttribute('aria-expanded');
+    // The WeakMap, not a legacy data attribute, owns the current preference.
+    f.el.dataset.detailExpanded = 'false';
+    draw();
+    const authoritative = toggle.getAttribute('aria-expanded') === 'true' && f.el.dataset.detailExpanded === 'true';
+    toggle.click();
+    for (let i = 0; i < 5; i++) draw();
+    const collapsed = toggle.getAttribute('aria-expanded');
+    return {
+      identity: selectors.map((selector, index) => nodes[index] !== null && nodes[index] === f.el.querySelector(selector)),
+      expanded, authoritative, collapsed, summary: f.el.classList.contains('is-summary'), archiveOpen: meta.open,
+      primary: f.el.querySelector('.d-primary-state')!.textContent,
+      calls: f.calls, unchangedNavigation: location.href === before.url && history.length === before.history
+    };
+  });
+  expect(result).toEqual({
+    identity: Array(10).fill(true), expanded: 'true', authoritative: true, collapsed: 'false', summary: true,
+    archiveOpen: true, primary: '照明状态：已关闭', calls: [], unchangedNavigation: true
+  });
+});
+
+test('摘要同步外层详情布局标记，切换和遥测不重挂载卡片', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  const result = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const host = document.createElement('div');
+    host.className = 'detail';
+    document.body.append(host);
+    host.append(f.el);
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const draw = () => f.render(f.el, f.info, f.state, f.buttons, () => {}, '模拟数据');
+    const modes = () => ({ card: f.el.classList.contains('is-summary'), host: host.classList.contains('is-summary') });
+    draw();
+    const initial = modes();
+    toggle.click();
+    const expanded = modes();
+    draw();
+    const telemetry = modes();
+    toggle.click();
+    return { initial, expanded, telemetry, collapsed: modes(), sameCard: host.firstElementChild === f.el, sameToggle: toggle === f.el.querySelector('.d-summary-toggle') };
+  });
+  expect(result).toEqual({ initial: { card: true, host: true }, expanded: { card: false, host: false }, telemetry: { card: false, host: false }, collapsed: { card: true, host: true }, sameCard: true, sameToggle: true });
+});
+
+test('桌面已展开详情缩到手机不会自动收起', async ({ page }) => {
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, '模拟数据');
+  });
+  await expect(page.locator('.d-summary-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#inspector')).not.toHaveClass(/is-summary/);
+});
+
+test('换设备才重置摘要偏好与阅读状态，旧恢复帧不可带入新设备', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveCount(1);
+  const result = await page.evaluate(async () => {
+    const f = window.__incrementalDetail;
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    toggle.click();
+    const meta = f.el.querySelector<HTMLDetailsElement>('.d-meta-details')!;
+    meta.open = true;
+    const scroll = f.el.querySelector<HTMLElement>('.d-scroll')!;
+    scroll.scrollTop = 112;
+    f.el.querySelector<HTMLButtonElement>('[data-act]')!.click();
+    toggle.click();
+    toggle.click(); // Queue restoration, then immediately replace the selected asset.
+    f.info = { ...f.info, id: 'fixture-next-mobile', name: '另一台照明' };
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, '模拟数据');
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const nextToggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    return {
+      replaced: toggle !== nextToggle,
+      expanded: nextToggle.getAttribute('aria-expanded'), summary: f.el.classList.contains('is-summary'),
+      archiveOpen: f.el.querySelector<HTMLDetailsElement>('.d-meta-details')!.open,
+      logicalScroll: f.el.dataset.scrollTop, scroll: f.el.querySelector<HTMLElement>('.d-scroll')!.scrollTop,
+      feedbackHidden: f.el.querySelector<HTMLElement>('.d-action-feedback')!.hidden,
+      feedback: f.el.querySelector('.d-action-feedback')!.textContent,
+      pendingRestore: f.el.dataset.restoreScrollTop ?? null
+    };
+  });
+  expect(result).toEqual({ replaced: true, expanded: 'false', summary: true, archiveOpen: false, logicalScroll: '0', scroll: 0, feedbackHidden: true, feedback: '', pendingRestore: null });
+});
+
+test('收起时保存逻辑阅读位置，隐藏滚动和遥测零位不能覆盖它', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveCount(1);
+  const result = await page.evaluate(async () => {
+    const f = window.__incrementalDetail;
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const scroll = f.el.querySelector<HTMLElement>('.d-scroll')!;
+    const meta = f.el.querySelector<HTMLDetailsElement>('.d-meta-details')!;
+    toggle.click();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    meta.open = true;
+    scroll.scrollTop = 118;
+    scroll.dispatchEvent(new Event('scroll'));
+    const before = scroll.scrollTop;
+    toggle.click();
+    // Simulate the parent's eventual CSS without depending on its integration timing.
+    scroll.style.display = 'none';
+    const hiddenNativeScroll = scroll.scrollTop;
+    scroll.dispatchEvent(new Event('scroll'));
+    for (let i = 0; i < 5; i++) f.render(f.el, f.info, { ...f.state!, metrics: { 温度: 24 + i } }, f.buttons, () => {}, '模拟数据');
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const collapsedLogical = f.el.dataset.scrollTop;
+    scroll.style.removeProperty('display');
+    toggle.click();
+    const immediate = scroll.scrollTop;
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return {
+      before, hiddenNativeScroll, collapsedLogical, immediate, restored: scroll.scrollTop,
+      logical: f.el.dataset.scrollTop, open: meta.open, sameScroll: scroll === f.el.querySelector('.d-scroll')
+    };
+  });
+  expect(result).toEqual({ before: 118, hiddenNativeScroll: 0, collapsedLogical: '118', immediate: 118, restored: 118, logical: '118', open: true, sameScroll: true });
+});
+
+test('展开恢复未完成就再次收起，旧帧不能提交隐藏零位', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveCount(1);
+  const result = await page.evaluate(async () => {
+    const f = window.__incrementalDetail;
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const scroll = f.el.querySelector<HTMLElement>('.d-scroll')!;
+    toggle.click();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    f.el.querySelector<HTMLDetailsElement>('.d-meta-details')!.open = true;
+    scroll.scrollTop = 104;
+    toggle.click();
+    toggle.click();
+    toggle.click();
+    scroll.style.display = 'none';
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, '模拟数据');
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const collapsed = f.el.dataset.scrollTop;
+    scroll.style.removeProperty('display');
+    toggle.click();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return { collapsed, restored: scroll.scrollTop, logical: f.el.dataset.scrollTop, pendingRestore: f.el.dataset.restoreScrollTop ?? null };
+  });
+  expect(result).toEqual({ collapsed: '104', restored: 104, logical: '104', pendingRestore: null });
+});
+
+test('遥测不抢焦点，主动收起只回收即将隐藏的阅读焦点', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveCount(1);
+  const result = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const archive = f.el.querySelector<HTMLElement>('.d-meta-summary')!;
+    const action = f.el.querySelector<HTMLButtonElement>('[data-act]')!;
+    toggle.click();
+    archive.focus({ preventScroll: true });
+    f.render(f.el, f.info, { ...f.state!, on: false }, f.buttons, () => {}, '模拟数据');
+    const telemetryKeptFocus = document.activeElement === archive;
+    toggle.click();
+    const collapsed = { focused: document.activeElement === toggle, expanded: toggle.getAttribute('aria-expanded') };
+    toggle.click();
+    action.focus({ preventScroll: true });
+    toggle.click();
+    const actionKeptFocus = document.activeElement === action;
+    f.render(f.el, f.info, f.state, f.buttons, () => {}, '模拟数据');
+    const collapsedTelemetryKeptFocus = document.activeElement === action;
+    toggle.click();
+    return { telemetryKeptFocus, collapsed, actionKeptFocus, collapsedTelemetryKeptFocus, expanded: toggle.getAttribute('aria-expanded') };
+  });
+  expect(result).toEqual({ telemetryKeptFocus: true, collapsed: { focused: true, expanded: 'false' }, actionKeptFocus: true, collapsedTelemetryKeptFocus: true, expanded: 'true' });
+});
+
+test('摘要保留来源、只读原因与异步等待错误，切换不破坏最新操作或导航回调', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-summary-toggle')).toHaveCount(1);
+  const pending = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const action = f.el.querySelector<HTMLButtonElement>('[data-act]')!;
+    for (let i = 0; i < 5; i++) f.render(f.el, f.info, f.state, [{ label: '关灯', kind: 'primary', run: () => new Promise<CommandReceipt>(resolve => {
+      f.calls.push(`send:${i}`); window.__finishDetailCommand = resolve;
+    }) }], () => { f.calls.push(`close:${i}`); }, 'REST 测试', { source: { kind: 'rest', status: 'connected' } }, {
+      returnLabel: '返回结果', onReturn: () => { f.calls.push(`return:${i}`); }, onShare: () => { f.calls.push(`share:${i}`); }
+    });
+    action.click();
+    toggle.click(); toggle.click();
+    const scroll = f.el.querySelector<HTMLElement>('.d-scroll')!;
+    return {
+      expanded: toggle.getAttribute('aria-expanded'), busy: action.getAttribute('aria-busy'), disabled: action.disabled,
+      sameAction: action === f.el.querySelector('[data-act]'), calls: f.calls,
+      feedback: f.el.querySelector('.d-action-feedback')!.textContent,
+      outside: ['.d-source', '.d-health', '.d-action-note', '.d-action-section', '.d-action-feedback', '[data-act]', '.d-navigation'].every(selector => !scroll.contains(f.el.querySelector(selector)))
+    };
+  });
+  expect(pending).toEqual({ expanded: 'false', busy: 'true', disabled: true, sameAction: true, calls: ['send:4'], feedback: '正在发送：关灯', outside: true });
+  await expect(page.locator('.d-action-feedback')).toBeVisible();
+  await page.evaluate(() => window.__finishDetailCommand({ status: 'failed', reason: '<连接中断>' }));
+  await expect(page.locator('.d-action-feedback')).toHaveText('操作未完成：<连接中断>');
+  const failed = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const toggle = f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!;
+    const feedback = f.el.querySelector<HTMLElement>('.d-action-feedback')!;
+    f.render(f.el, f.info, { status: 'offline' }, f.buttons, () => {}, 'REST 测试', {
+      source: { kind: 'rest', status: 'degraded', error: '服务不可用' }, stale: true, capabilities: { readOnly: true, reason: '只读网关' }
+    });
+    toggle.click(); toggle.click();
+    return { expanded: toggle.getAttribute('aria-expanded'), sameFeedback: feedback === f.el.querySelector('.d-action-feedback'),
+      feedback: feedback.textContent, role: feedback.getAttribute('role'), live: feedback.getAttribute('aria-live'),
+      note: f.el.querySelector('.d-action-note')!.textContent, health: f.el.querySelector('.d-health')!.textContent,
+      disabled: f.el.querySelector<HTMLButtonElement>('[data-act]')!.disabled };
+  });
+  expect(failed).toEqual({ expanded: 'false', sameFeedback: true, feedback: '操作未完成：<连接中断>', role: 'alert', live: 'assertive', note: '只读网关', health: '来源异常 · 服务不可用 · 状态已过期 · 只读网关', disabled: true });
+  await expect(page.locator('.d-health')).toBeVisible();
+  await expect(page.locator('.d-action-note')).toBeVisible();
+  await expect(page.locator('.d-action-feedback')).toBeVisible();
+  const calls = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    f.render(f.el, f.info, f.state, [{ label: '关灯', kind: 'primary', run: () => { f.calls.push('run:latest'); } }], () => { f.calls.push('close:latest'); }, 'REST 测试', undefined, {
+      returnLabel: '返回结果', onReturn: () => { f.calls.push('return:latest'); }, onShare: () => { f.calls.push('share:latest'); }
+    });
+    for (const selector of ['[data-act]', '.d-return', '.d-share', '.d-close']) f.el.querySelector<HTMLButtonElement>(selector)!.click();
+    return f.calls;
+  });
+  expect(calls).toEqual(['send:4', 'run:latest', 'return:latest', 'share:latest', 'close:latest']);
+});
+
+test('摘要核心状态直接复用实时字段，灯门工位与电梯变化不保留旧值', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await expect(page.locator('.d-context .d-primary-state')).toHaveCount(1);
+  const result = await page.evaluate(() => {
+    const f = window.__incrementalDetail;
+    const primary = f.el.querySelector<HTMLElement>('.d-primary-state')!;
+    const scenarios: [AssetInfo['type'], AssetState | undefined][] = [
+      ['light', { status: 'online', on: true }], ['light', { status: 'online', on: false }],
+      ['door', { status: 'online', open: true }], ['desk', { status: 'online', occupied: true }],
+      ['desk', { status: 'online', occupied: false }],
+      ['elevator', { status: 'online', metrics: { 楼层: 3, 状态: '上行', 载荷: 20 } }],
+      ['elevator', { status: 'online', metrics: { 楼层: 4, 状态: '待客', 载荷: 0 } }],
+      ['sensor', { status: 'online', metrics: { 温度: 26, 湿度: 40 } }], ['light', undefined]
+    ];
+    const texts = scenarios.map(([type, state]) => {
+      f.render(f.el, { ...f.info, type }, state, f.buttons, () => {}, '模拟数据');
+      return primary.textContent;
+    });
+    return { texts, samePrimary: primary === f.el.querySelector('.d-primary-state'), hidden: primary.hidden,
+      noteOutside: !f.el.querySelector('.d-scroll')!.contains(f.el.querySelector('.d-state-note')),
+      noteHidden: f.el.querySelector<HTMLElement>('.d-state-note')!.hidden };
+  });
+  expect(result).toEqual({ texts: ['照明状态：已开启', '照明状态：已关闭', '门体状态：已打开', '使用状态：使用中', '使用状态：空闲', '楼层：3F · 状态：上行', '楼层：4F · 状态：待客', '温度：26°C', ''], samePrimary: true, hidden: true, noteOutside: true, noteHidden: false });
+  await expect(page.locator('.d-state-note')).toBeVisible();
+});
+
 test('同设备遥测保留骨架与字段节点，且不构造被丢弃的新按钮', async ({ page }) => {
   await fixture(page);
   const result = await page.evaluate(() => {
@@ -421,6 +734,7 @@ test(`矮屏健康提示与电梯回执并存时保留参数阅读空间 ${viewp
     }, Array.from({ length: 8 }, (_, index) => ({ label: `${index + 1}F`, run() {} })), () => {}, '模拟数据', {
       source: { kind: 'mock', status: 'connected' }
     });
+    f.el.querySelector<HTMLButtonElement>('.d-summary-toggle')!.click();
     f.el.querySelector<HTMLButtonElement>('[data-act="2"]')!.click();
     return {
       body: f.el.querySelector('.d-scroll')!.getBoundingClientRect().height,

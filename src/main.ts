@@ -51,6 +51,7 @@ let currentBuilding: BuildingBuild | null = null;
 let currentFloor = -1;
 let view: 'perspective' | 'top' = 'perspective';
 let currentRoom = '';
+let detailReturnRoom = '';
 let exploded = false;
 let selectedId: string | null = null;
 let locatedSelection = false;
@@ -60,12 +61,12 @@ let hoverBuildingId: string | null = null;
 let lastBuildingNavigation = -Infinity;
 let timeMinutes = 600;
 let appliedHash = '';
-let automaticCampus = true;
+let automaticFraming = true;
 let compositionGeneration = 0, layoutFrame = 0;
-let campusDestination: THREE.Vector3 | undefined;
+let framingDestination: THREE.Vector3 | undefined;
 let projectionTask: Task | null = null;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-let queuedResize = false, campusLayoutKey = '';
+let queuedResize = false, framingLayoutKey = '';
 let framedWidth = 0, framedHeight = 0;
 const spatialCatalog: SpatialCatalog = {
   buildings: CAMPUS.buildings,
@@ -77,9 +78,14 @@ const spatialCatalog: SpatialCatalog = {
   },
   elevatorFloor: id => store.elevatorTel.get(id)?.floor
 };
-const selection = new THREE.Box3Helper(new THREE.Box3(), 0x678b69);
+const selection = new THREE.Box3Helper(new THREE.Box3(), 0x2f8a62);
 selection.name = 'asset-selection';
 selection.visible = false;
+const selectionMaterial = selection.material as THREE.LineBasicMaterial;
+selectionMaterial.depthTest = false;
+selectionMaterial.transparent = true;
+selectionMaterial.opacity = .95;
+selection.renderOrder = 6;
 engine.scene.add(selection);
 
 function formatTime(hour: number) {
@@ -216,15 +222,19 @@ function cancelQueuedLayout() {
   queuedResize = false;
 }
 function abandonAutomaticLayout() {
-  automaticCampus = false;
+  automaticFraming = false;
   killTask(projectionTask);
   projectionTask = null;
+  // A user can take over while the floor-to-building projection is clearing.
+  // Do not leave the building view with a half-cleared floor offset.
+  if (mode === 'building' && engine.camera.view?.enabled) engine.camera.clearViewOffset();
   cancelQueuedLayout();
 }
 engine.controls.addEventListener('start', abandonAutomaticLayout);
-const compositionKey = (rect: DOMRect, layout: HudSceneLayout) => JSON.stringify([rect.left, rect.top, rect.width, rect.height, layout.safe]);
+const compositionKey = (rect: DOMRect, layout: HudSceneLayout) => JSON.stringify([mode, rect.left, rect.top, rect.width, rect.height, layout.safe]);
 function queueSceneLayout(resize = false) {
-  if (!resize && (mode !== 'campus' || !automaticCampus)) return;
+  // Interior HUD changes are presentation only; a real resize may refit an owned view.
+  if (!resize && (mode !== 'campus' || !automaticFraming)) return;
   queuedResize ||= resize;
   if (layoutFrame) return;
   const generation = compositionGeneration;
@@ -234,17 +244,30 @@ function queueSceneLayout(resize = false) {
     queuedResize = false;
     if (generation !== compositionGeneration) return;
     const rect = canvas.getBoundingClientRect();
-    if (resizeRequested && (rect.width !== framedWidth || rect.height !== framedHeight)) { resetView(0); return; }
-    if (mode !== 'campus' || !automaticCampus) return;
+    if (resizeRequested && (rect.width !== framedWidth || rect.height !== framedHeight)) {
+      if (automaticFraming) resetView(0);
+      else {
+        killTask(projectionTask);
+        projectionTask = null;
+        const previous = engine.camera.view;
+        if (previous?.enabled) engine.camera.setViewOffset(rect.width, rect.height,
+          previous.offsetX * rect.width / previous.fullWidth, previous.offsetY * rect.height / previous.fullHeight, rect.width, rect.height);
+        else { engine.camera.aspect = rect.width / Math.max(1, rect.height); engine.camera.updateProjectionMatrix(); }
+        framedWidth = rect.width;
+        framedHeight = rect.height;
+      }
+      return;
+    }
+    if (mode !== 'campus' || !automaticFraming) return;
     const layout = hud.sceneLayout(rect);
-    if (compositionKey(rect, layout) === campusLayoutKey) return;
+    if (compositionKey(rect, layout) === framingLayoutKey) return;
     // Observe arrival, not a wall-clock deadline: reduced motion arrives synchronously,
     // while stalled animation frames may take longer than the requested duration.
-    if (campusDestination && engine.camera.position.distanceToSquared(campusDestination) > 1e-6) queueSceneLayout();
+    if (framingDestination && engine.camera.position.distanceToSquared(framingDestination) > 1e-6) queueSceneLayout();
     else resetView(0);
   });
 }
-function setCampusProjection(rect: DOMRect, x: number, y: number, duration: number, clear = false) {
+function setSafeProjection(rect: DOMRect, x: number, y: number, duration: number, clear = false) {
   killTask(projectionTask);
   projectionTask = null;
   const previous = engine.camera.view;
@@ -255,34 +278,39 @@ function setCampusProjection(rect: DOMRect, x: number, y: number, duration: numb
   if (!duration || reducedMotion.matches || (fromX === x && fromY === y)) { update(1); done(); }
   else projectionTask = tween(duration, update, { ease: easeOut, done });
 }
-function clearCampusProjection(duration = 0) {
-  if (engine.camera.view?.enabled) setCampusProjection(canvas.getBoundingClientRect(), 0, 0, duration, true);
+function clearSafeProjection(duration = 0) {
+  if (engine.camera.view?.enabled) setSafeProjection(canvas.getBoundingClientRect(), 0, 0, duration, true);
   else { killTask(projectionTask); projectionTask = null; }
 }
 
-// 构图以真实可见包围盒和视口比例为准；校园再避开持久 HUD。
-function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[], viewport?: { canvas: DOMRect; safe: HudSceneLayout['safe'] }) {
-  const center = box.getCenter(new THREE.Vector3());
-  const direction = view === 'top' ? new THREE.Vector3(0, 1, 0.002) : mode === 'floor' ? new THREE.Vector3(-0.92, 1.3, 1.25) : new THREE.Vector3(1.05, 1.25, 1.3);
+type FrameViewport = { canvas: DOMRect; safe: HudSceneLayout['safe'] };
+type FrameOptions = { target?: THREE.Vector3; direction?: THREE.Vector3; minDistance?: number };
+
+// Fit actual bounds into the measured HUD-free viewport, retaining the real orbit target.
+function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[], viewport?: FrameViewport, options: FrameOptions = {}) {
+  const center = options.target ?? box.getCenter(new THREE.Vector3());
+  const direction = options.direction?.clone() ?? (view === 'top' ? new THREE.Vector3(0, 1, 0.002) : mode === 'floor' ? new THREE.Vector3(-0.92, 1.3, 1.25) : new THREE.Vector3(1.05, 1.25, 1.3));
   direction.normalize();
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), direction).normalize();
   const up = new THREE.Vector3().crossVectors(direction, right).normalize();
   const tan = Math.tan(THREE.MathUtils.degToRad(engine.camera.fov / 2));
-  const aspect = Math.max(0.35, engine.camera.aspect);
+  const aspect = viewport ? viewport.canvas.width / Math.max(1, viewport.canvas.height) : Math.max(0.35, engine.camera.aspect);
   let fractionX = .8, fractionY = .8;
   if (viewport) {
     const { canvas: r, safe } = viewport;
-    fractionX = .90 * Math.max(1, safe.right - safe.left) / r.width;
-    fractionY = .90 * Math.max(1, safe.bottom - safe.top) / r.height;
+    if (safe.right - safe.left < 48 || safe.bottom - safe.top < 48) {
+      abandonAutomaticLayout();
+      console.warn('室内构图空间不足，请收起完整详情或调整窗口', { mode, safe, width: r.width, height: r.height });
+      return;
+    }
+    fractionX = .90 * (safe.right - safe.left) / r.width;
+    fractionY = .90 * (safe.bottom - safe.top) / r.height;
     const sx = (safe.left + safe.right) / 2 - r.left, sy = (safe.top + safe.bottom) / 2 - r.top;
-    setCampusProjection(r, r.width / 2 - sx, r.height / 2 - sy, duration);
-  } else {
-    automaticCampus = false;
-    clearCampusProjection(duration);
-  }
+    setSafeProjection(r, r.width / 2 - sx, r.height / 2 - sy, duration);
+  } else clearSafeProjection(duration);
   const points = samples ?? [];
   if (!samples) for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) points.push(new THREE.Vector3(x, y, z));
-  let distance = 20;
+  let distance = options.minDistance ?? 20;
   for (const point of points) {
     const corner = point.clone().sub(center);
     const depth = corner.dot(direction);
@@ -290,14 +318,17 @@ function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[], viewp
       depth + Math.abs(corner.dot(right)) / (tan * aspect * fractionX),
       depth + Math.abs(corner.dot(up)) / (tan * fractionY));
   }
-  const destination = center.clone().add(direction.multiplyScalar(distance * 1.04));
-  campusDestination = viewport ? destination : undefined;
+  const fitted = THREE.MathUtils.clamp(distance * 1.04, engine.controls.minDistance, engine.controls.maxDistance * .95);
+  const destination = center.clone().add(direction.multiplyScalar(fitted));
+  framingDestination = viewport ? destination : undefined;
   engine.flyTo(destination, center, duration);
 }
 
 function clearRoomFocus() {
   setRoomLabels(true);
   currentRoom = '';
+  detailReturnRoom = '';
+  currentBuilding?.floors[currentFloor]?.setRoomFocus();
   hud.setRoom('');
 }
 function resetView(duration = 1.0) {
@@ -306,23 +337,29 @@ function resetView(duration = 1.0) {
   const rect = canvas.getBoundingClientRect();
   framedWidth = rect.width;
   framedHeight = rect.height;
-  automaticCampus = mode === 'campus' && !selectedId && !currentRoom;
-  campusDestination = undefined;
+  automaticFraming = true;
+  framingDestination = undefined;
   engine.camera.aspect = rect.width / Math.max(1, rect.height);
   engine.camera.updateProjectionMatrix();
   engine.scene.updateMatrixWorld(true);
+  const layout = mode === 'floor' ? hud.sceneLayout(rect, true) : undefined;
+  const viewport = layout ? { canvas: rect, safe: layout.safe } : undefined;
   if (selectedId) {
-    const bounds = selection.visible ? selection.box : assetBounds(selectedId, locatedSelection);
-    if (bounds) { frame(bounds.clone().expandByScalar(1.7), duration); return; }
+    const bounds = mode === 'floor' ? assetBounds(selectedId, locatedSelection) : selection.visible ? selection.box.clone() : assetBounds(selectedId, locatedSelection);
+    if (bounds) {
+      frame(mode === 'floor' ? bounds : bounds.expandByScalar(1.7), duration, undefined, viewport,
+        mode === 'floor' ? { minDistance: engine.controls.minDistance } : undefined);
+      return;
+    }
   }
-  if (currentRoom) { frameRoom(currentRoom, duration); return; }
+  if (currentRoom) { frameRoom(currentRoom, duration, viewport); return; }
   if (mode === 'floor' && currentBuilding) {
     const b = currentBuilding.cfg;
     const y = currentFloor * b.floorH;
     frame(new THREE.Box3(
       new THREE.Vector3(b.x - b.w / 2 - 1.5, y, b.z - b.d / 2 - 1.5),
       new THREE.Vector3(b.x + b.w / 2 + 1.5, y + b.floorH, b.z + b.d / 2 + 1.5)
-    ), duration);
+    ), duration, undefined, viewport);
   } else if (mode === 'building' && currentBuilding) {
     const b = currentBuilding.cfg;
     const height = b.floors * b.floorH + (exploded ? (b.floors - 1) * b.floorH : 0) + 3;
@@ -337,7 +374,7 @@ function resetView(duration = 1.0) {
       for (const x of [b.x - b.w / 2 - 1, b.x + b.w / 2 + 1]) for (const z of [b.z - b.d / 2 - 1, b.z + b.d / 2 + 1]) for (const y of [0, b.floors * b.floorH + 5]) points.push(new THREE.Vector3(x, y, z));
     }
     const layout = hud.sceneLayout(rect);
-    campusLayoutKey = compositionKey(rect, layout);
+    framingLayoutKey = compositionKey(rect, layout);
     frame(new THREE.Box3(new THREE.Vector3(-CAMPUS.width / 2 - 4, -1.4, -CAMPUS.depth / 2 - 4),
       new THREE.Vector3(CAMPUS.width / 2 + 4, 34, CAMPUS.depth / 2 + 4)), duration, points, { canvas: rect, safe: layout.safe });
   }
@@ -350,19 +387,17 @@ function focusRoom(id: string) {
   if (mode !== 'floor') return;
   applySpatialView({ ...captureSpatialView(), target: id ? { kind: 'room', id } : { kind: 'overview' } });
 }
-function frameRoom(id: string, duration = .75) {
+function frameRoom(id: string, duration = .75, viewport?: FrameViewport) {
   if (mode !== 'floor' || !currentBuilding) return;
-  automaticCampus = false;
-  clearCampusProjection(duration);
   const plan = currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan;
   const room = plan.rooms.find((entry: PlannedRoom) => entry.id === id);
   if (!room) return;
-  const b = currentBuilding.cfg;
-  const look = new THREE.Vector3(b.x + (room.x0 + room.x1) / 2, currentFloor * b.floorH + 1, b.z + (room.z0 + room.z1) / 2);
-  const span = Math.max(room.x1 - room.x0, room.z1 - room.z0);
-  const distance = Math.max(12, span * 1.55, span / Math.max(.5, engine.camera.aspect));
+  const b = currentBuilding.cfg, y = currentFloor * b.floorH;
+  const target = new THREE.Vector3(b.x + (room.x0 + room.x1) / 2, y + 1, b.z + (room.z0 + room.z1) / 2);
   const direction = view === 'top' ? new THREE.Vector3(0, 1, .002) : new THREE.Vector3(-.92, .8, 1.18);
-  engine.flyTo(look.clone().add(direction.normalize().multiplyScalar(distance)), look, duration);
+  frame(new THREE.Box3(new THREE.Vector3(b.x + room.x0, y, b.z + room.z0),
+    new THREE.Vector3(b.x + room.x1, y + b.floorH, b.z + room.z1)), duration, undefined, viewport,
+    { target, direction, minDistance: engine.controls.minDistance });
 }
 
 function syncScene() {
@@ -395,8 +430,12 @@ function applySpatialView(input: unknown, historyMode: 'push' | 'replace' | 'rep
   if (historyMode === 'replay') workspace.clearOrigin();
   const spaceChanged = next.level !== mode || next.buildingId !== currentBuilding?.cfg.id || next.floorIdx !== (mode === 'floor' ? currentFloor : undefined);
   const targetChanged = JSON.stringify(next.target) !== JSON.stringify(previous.target);
+  // Locating an asset in the room already in focus keeps that room as the detail's return context.
+  const assetRoom = next.target.kind === 'asset' ? store.assets.get(next.target.id)?.roomId : undefined;
+  const preserveRoom = Boolean(currentRoom) && !spaceChanged && assetRoom === currentRoom;
+  detailReturnRoom = preserveRoom ? currentRoom : '';
   if (spaceChanged || targetChanged || (selectedId && !locatedSelection && !retainPickedSelection)) {
-    clearRoomFocus();
+    if (!preserveRoom) clearRoomFocus();
     clearSelection();
   }
   if (spaceChanged) {
@@ -419,6 +458,7 @@ function applySpatialView(input: unknown, historyMode: 'push' | 'replace' | 'rep
     currentRoom = next.target.id;
     hud.setRoom(currentRoom);
     setRoomLabels(false);
+    currentBuilding?.floors[currentFloor]?.setRoomFocus(currentRoom);
   } else if (next.target.kind === 'asset' && (spaceChanged || targetChanged || !selectedId)) {
     mountAssetDetail(next.target.id, assetBounds(next.target.id, true), true);
   }
@@ -454,7 +494,9 @@ function toggleExploded() {
 }
 function closeAssetDetail() {
   if (!locatedSelection) { clearSelection(); return; }
-  applySpatialView({ ...captureSpatialView(), target: { kind: 'overview' } });
+  const returnRoom = detailReturnRoom;
+  detailReturnRoom = '';
+  applySpatialView({ ...captureSpatialView(), target: returnRoom ? { kind: 'room', id: returnRoom } : { kind: 'overview' } });
 }
 function showAssetDetail(id: string) {
   const info = store.assets.get(id);
@@ -579,13 +621,23 @@ initPicking(engine, () => {
   onSelect(pick) {
     if (!pick) { if (selectedId) closeAssetDetail(); return; }
     if (pick.data.kind === 'building') openBuilding(pick.data.id);
-    else mountAssetDetail(pick.data.id);
+    else {
+      abandonAutomaticLayout();
+      engine.cancelFly();
+      mountAssetDetail(pick.data.id);
+    }
   },
   onDoubleClick(pick) {
     if (pick?.data.kind === 'building') openBuilding(pick.data.id);
     else if (pick && performance.now() - lastBuildingNavigation > 500) {
       const box = assetBounds(pick.data.id);
-      if (box) frame(box.clone().expandByScalar(1.7), 0.7);
+      if (box) {
+        const rect = canvas.getBoundingClientRect();
+        automaticFraming = true;
+        frame(mode === 'floor' ? box : box.expandByScalar(1.7), .7, undefined,
+          mode === 'floor' ? { canvas: rect, safe: hud.sceneLayout(rect, true).safe } : undefined,
+          mode === 'floor' ? { minDistance: engine.controls.minDistance } : undefined);
+      }
     }
   }
 });
@@ -598,6 +650,7 @@ window.addEventListener('keydown', event => {
     workspace.open('search');
   } else if (event.key === 'Escape') {
     if (selectedId) closeAssetDetail();
+    else if (mode === 'floor' && currentRoom) focusRoom('');
     else if (mode === 'floor') goBuildingLevel();
     else if (mode === 'building') goCampus();
   } else if (event.key.toLowerCase() === 'e') toggleExploded();

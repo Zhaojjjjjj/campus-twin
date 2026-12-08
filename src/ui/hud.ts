@@ -4,7 +4,7 @@ import { floorLabel, type SourceHealth } from '../data/types';
 import type { SessionEvent } from '../data/events';
 import { escapeHtml, tooltipContent } from './html';
 import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
-import { FLOOR_PROGRAMS, createInteriorPlan } from '../world/interior-plan';
+import { FLOOR_PROGRAMS, ROOM_KIND_LABEL, createInteriorPlan } from '../world/interior-plan';
 import { animateEntry, animateListInsert, capturePositions, createSelectionIndicator, installWarmTooltips, setRollingText } from './motion';
 import { layoutBuildingLabels, type BuildingLabelAnchor, type LabelRect } from './label-layout';
 
@@ -53,7 +53,7 @@ export interface Hud {
   setSource(label: string, health?: SourceHealth): void;
   setFps(n: number): void;
   setStats(items: { label: string; value: string }[]): void;
-  sceneLayout(canvas: CanvasRect): HudSceneLayout;
+  sceneLayout(canvas: CanvasRect, fresh?: boolean): HudSceneLayout;
   positionBuildingLabels(anchors: readonly BuildingLabelAnchor[], canvas: CanvasRect, clearance?: readonly LabelRect[]): void;
   setView(view: 'perspective' | 'top'): void;
   setExploded(on: boolean): void;
@@ -131,7 +131,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         <h1 id="scene-title">${escapeHtml(CAMPUS.name)}</h1>
         <p class="scene-subtitle" id="scene-subtitle"></p>
         <div class="banner" id="alarm-banner" role="status" hidden>${icon('warning')}<div><strong>消防演练进行中</strong><p id="alarm-description">本地模拟：疏散指示与报警按钮进入报警态，电梯返回 1F。可手动结束演练。</p></div></div>
-        <label class="room-view" id="room-view" for="room-select" hidden><span>室内近景</span><select id="room-select" aria-label="房间近景"><option value="">楼层总览</option></select></label>
+        <div class="room-view" id="room-view" hidden><span class="room-view-label">室内近景</span><select id="room-select" aria-label="房间近景"><option value="">楼层总览</option></select><span class="room-focus-meta" id="room-focus-meta" hidden></span><button type="button" class="room-back" id="btn-room-back" aria-label="返回楼层总览" hidden>${icon('chevron')}<span>返回楼层总览</span></button></div>
       </section>
       <div class="view-tools" role="toolbar" aria-label="视角工具">
         <div class="view-switch">
@@ -182,7 +182,13 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const enterInteriorButton = $<HTMLButtonElement>('btn-enter-interior');
   const roomView = $('room-view');
   const roomSelect = $<HTMLSelectElement>('room-select');
+  const roomFocusMeta = $('room-focus-meta');
+  const roomBack = $<HTMLButtonElement>('btn-room-back');
   roomSelect.addEventListener('change', () => cb.onRoom?.(roomSelect.value));
+  roomBack.addEventListener('click', () => {
+    cb.onRoom?.('');
+    roomSelect.focus({ preventScroll: true });
+  });
   const alarmButton = $<HTMLButtonElement>('btn-alarm');
   const perspectiveButton = $<HTMLButtonElement>('btn-view-perspective');
   const topButton = $<HTMLButtonElement>('btn-view-top');
@@ -202,6 +208,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   let curMode: Mode = 'campus';
   let curBld: string | undefined;
   let curFloor: number | undefined;
+  let curRoom = '';
   let explodeOn = false;
   let bldItems: HudBldItem[] = [];
   let statsSnapshot: string | undefined;
@@ -251,18 +258,20 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   });
   void document.fonts.ready.then(() => { sizesDirty = true; invalidateLayout(); });
 
-  const readSceneLayout = (canvas: CanvasRect): HudSceneLayout => {
-    const canvasKey = `${canvas.left},${canvas.top},${canvas.right},${canvas.bottom}`;
-    if (!layoutDirty && !sizesDirty && layoutSnapshot && canvasKey === layoutCanvas) return layoutSnapshot;
+  const readSceneLayout = (canvas: CanvasRect, fresh = false): HudSceneLayout => {
+    const canvasKey = `${curMode},${canvas.left},${canvas.top},${canvas.right},${canvas.bottom}`;
+    if (!fresh && !layoutDirty && !sizesDirty && layoutSnapshot && canvasKey === layoutCanvas) return layoutSnapshot;
     const origin = root.getBoundingClientRect();
     const obstacles: LabelRect[] = [];
-    let top: DOMRect | undefined, time: DOMRect | undefined;
+    let top: DOMRect | undefined, time: DOMRect | undefined, floors: DOMRect | undefined, inspector: DOMRect | undefined;
     for (const el of [sceneTop, sceneTime, dock, detail]) {
       const r = el.getBoundingClientRect();
-      if (!r.width || !r.height) continue;
+      if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
       obstacles.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
       if (el === sceneTop) top = r;
       if (el === sceneTime) time = r;
+      if (el === dock) floors = r;
+      if (el === detail) inspector = r;
     }
     const safe = { left: Math.max(canvas.left, origin.left) + 8, top: Math.max(canvas.top, origin.top) + 8,
       right: Math.min(canvas.right, origin.right) - 8, bottom: Math.min(canvas.bottom, origin.bottom) - 8 };
@@ -272,6 +281,19 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       } else {
         if (top) safe.top = Math.max(safe.top, top.bottom + 8);
         if (time) safe.bottom = Math.min(safe.bottom, time.top - 8);
+      }
+    } else if (curMode === 'floor') {
+      const column = getComputedStyle(root).getPropertyValue('--floor-column').trim() === '1';
+      if (column) {
+        for (const r of [top, time, floors]) if (r) safe.left = Math.max(safe.left, r.right + 12);
+      } else {
+        if (top) safe.top = Math.max(safe.top, top.bottom + 8);
+        for (const r of [time, floors]) if (r) safe.bottom = Math.min(safe.bottom, r.top - 8);
+      }
+      if (inspector) {
+        if (column && inspector.right <= canvas.left + canvas.width * .55) safe.left = Math.max(safe.left, inspector.right + 12);
+        else if (inspector.left >= canvas.left + canvas.width * .5) safe.right = Math.min(safe.right, inspector.left - 8);
+        else safe.bottom = Math.min(safe.bottom, inspector.top - 8);
       }
     }
     if (sizesDirty) {
@@ -443,6 +465,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     updateLabels();
     const programme = curBld && curFloor !== undefined ? FLOOR_PROGRAMS[curBld]?.[curFloor] : undefined;
     roomView.hidden = curMode !== 'floor' || !cb.onRoom;
+    if (curMode !== 'floor') curRoom = '';
     const roomKey = `${curBld}:${curFloor}`;
     if (roomSelect.dataset.floor !== roomKey) {
       roomSelect.dataset.floor = roomKey;
@@ -451,15 +474,27 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         for (const room of createInteriorPlan(cfg, curFloor).rooms) roomSelect.add(new Option(room.title, room.id));
       }
     }
-    const title = curMode === 'campus' ? CAMPUS.name : curMode === 'floor' && programme ? `${floorLabel(curFloor!)} · ${programme.title}` : name;
+    const focusedRoom = curRoom && cfg && curFloor !== undefined
+      ? createInteriorPlan(cfg, curFloor).rooms.find((room) => room.id === curRoom)
+      : undefined;
+    if (curRoom && !focusedRoom) curRoom = '';
+    if (roomSelect.value !== curRoom) roomSelect.value = curRoom;
+    roomFocusMeta.hidden = !focusedRoom;
+    roomFocusMeta.textContent = focusedRoom ? `${ROOM_KIND_LABEL[focusedRoom.kind]} · 当前房间` : '';
+    roomBack.hidden = !focusedRoom;
+    const title = focusedRoom ? focusedRoom.title
+      : curMode === 'campus' ? CAMPUS.name
+        : curMode === 'floor' && programme ? `${floorLabel(curFloor!)} · ${programme.title}` : name;
     const titleElement = $('scene-title');
     if (titleElement.textContent !== title) {
       titleElement.textContent = title;
       animateEntry(titleElement, 'workbench:title');
     }
-    $('scene-subtitle').textContent = curMode === 'campus'
-      ? '米制参数化园区 · 选择建筑，进入空间'
-      : curMode === 'floor' && programme ? `${programme.brief} · 示范布局` : `${floors} 层 · 点击“进入室内”或选择下方楼层`;
+    $('scene-subtitle').textContent = focusedRoom
+      ? `${floorLabel(curFloor!)} · ${programme?.title ?? ''}`
+      : curMode === 'campus'
+        ? '米制参数化园区 · 选择建筑，进入空间'
+        : curMode === 'floor' && programme ? `${programme.brief} · 示范布局` : `${floors} 层 · 点击“进入室内”或选择下方楼层`;
 
     const focusedCrumb = crumb.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.l : undefined;
     crumb.innerHTML = `<button type="button" class="crumb-item" data-l="home" aria-label="园区总览"${curMode === 'campus' ? ' aria-current="page"' : ''}>${icon('home')}<span>园区总览</span></button>`
@@ -551,7 +586,11 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       notice.querySelector('span')!.textContent = text ?? '';
       notice.hidden = !text;
     },
-    setRoom(id) { roomSelect.value = id; },
+    setRoom(id) {
+      if (curRoom === id && curMode === 'floor') return;
+      curRoom = id;
+      renderContext();
+    },
     setBuildings(items) {
       bldItems = items.map((item) => ({ ...item }));
       bldList.replaceChildren();
@@ -616,17 +655,19 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     showDetail(el) {
       toolbarHints.hide();
       detail.replaceChildren(el);
+      detail.classList.toggle('is-summary', el.classList.contains('is-summary'));
       detail.hidden = false;
       root.classList.add('has-detail', 'detail-open');
-      invalidateLayout();
+      syncSceneBounds();
       animateEntry(el, 'workbench:detail');
     },
     hideDetail() {
       const hadFocus = detail.contains(document.activeElement);
       detail.hidden = true;
       detail.replaceChildren();
+      detail.classList.remove('is-summary');
       root.classList.remove('has-detail', 'detail-open');
-      invalidateLayout();
+      syncSceneBounds();
       if (hadFocus) {
         const target = floorButtons.querySelector<HTMLButtonElement>('.active') ?? crumb.querySelector<HTMLButtonElement>('[data-l="bld"]') ?? crumb.querySelector<HTMLButtonElement>('[data-l="home"]');
         target?.focus({ preventScroll: true });

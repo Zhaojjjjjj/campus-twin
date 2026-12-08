@@ -19,6 +19,7 @@ export interface FloorBuild {
   shaftStops: { x: number; z: number }[];
   setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
   setRoomLabelsVisible(visible: boolean): void;
+  setRoomFocus(id?: string): void;
   update(dt: number, time: number, env: PropEnv): void;
 }
 const TOP = 0.3;
@@ -325,6 +326,43 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     light.position.set(b.w * fraction, Math.max(2.5, ceilY - .55), zone === 1 ? b.d * .15 : -b.d * .1);
     interior.add(light); return light;
   });
+  // One reusable floor-edge frame marks the focused room; switching rooms only moves it.
+  const roomFocus = new THREE.Group();
+  roomFocus.name = 'room-focus-highlight';
+  roomFocus.visible = false;
+  const focusMaterial = new THREE.MeshBasicMaterial({
+    color: 0x2f8a62, transparent: true, opacity: .85, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false
+  });
+  const focusTintMaterial = new THREE.MeshBasicMaterial({
+    color: 0x3f8f68, transparent: true, opacity: .1, depthWrite: false, side: THREE.DoubleSide, toneMapped: false
+  });
+  const focusGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const focusTint = new THREE.Mesh(focusGeometry, focusTintMaterial);
+  focusTint.name = 'room-focus-tint';
+  focusTint.raycast = () => {};
+  focusTint.renderOrder = 2;
+  roomFocus.add(focusTint);
+  const focusEdges = (['north', 'south', 'west', 'east'] as const).map(side => {
+    const edge = new THREE.Mesh(focusGeometry, focusMaterial);
+    edge.name = `room-focus-edge-${side}`;
+    edge.raycast = () => {};
+    edge.renderOrder = 5;
+    roomFocus.add(edge);
+    return edge;
+  });
+  interior.add(roomFocus);
+  function setRoomFocus(id?: string) {
+    const room = id ? plan.rooms.find(entry => entry.id === id) : undefined;
+    if (!room) { roomFocus.visible = false; return; }
+    const w = room.x1 - room.x0, d = room.z1 - room.z0, width = Math.min(.16, w * .1, d * .1), y = TOP + .05;
+    focusTint.scale.set(w, 1, d); focusTint.position.set((room.x0 + room.x1) / 2, TOP + .025, (room.z0 + room.z1) / 2);
+    const [north, south, west, east] = focusEdges;
+    north.scale.set(w, 1, width); north.position.set((room.x0 + room.x1) / 2, y, room.z0 + width / 2);
+    south.scale.set(w, 1, width); south.position.set((room.x0 + room.x1) / 2, y, room.z1 - width / 2);
+    west.scale.set(width, 1, d); west.position.set(room.x0 + width / 2, y, (room.z0 + room.z1) / 2);
+    east.scale.set(width, 1, d); east.position.set(room.x1 - width / 2, y, (room.z0 + room.z1) / 2);
+    roomFocus.visible = true;
+  }
   const roomLabels: THREE.Object3D[] = [];
   interior.traverse(object => { if (object.name.startsWith('room-label-')) roomLabels.push(object); });
   let roomLabelsVisible = true;
@@ -364,5 +402,5 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     pools.forEach(light=>{light.visible=lighting;});
     updateLightPools();
   }
-  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,applyState,update};
+  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setRoomFocus,applyState,update};
 }

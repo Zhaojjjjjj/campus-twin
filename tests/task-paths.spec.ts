@@ -478,6 +478,7 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       await dialog(page).getByLabel('设备状态').selectOption('alarm');
       await dialog(page).locator('[data-asset-id="A-F3-L1"]').click();
       await expect(returnSearch(page)).toBeVisible();
+      if (viewport.width <= 820) await page.locator('.d-summary-toggle').click();
       await page.locator('#detail .d-meta-summary').click();
       // Let finite entry motion finish naturally; do not disable the normal-motion path.
       await page.locator('#detail').evaluate(async el => {

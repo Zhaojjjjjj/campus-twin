@@ -3,6 +3,10 @@ import type { AssetState } from '../src/data/types';
 
 type WritableStore = Window['__twin']['store'] & { setState(id: string, patch: Partial<AssetState>): void };
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/@vite/client', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+});
+
 async function ready(page: Page) {
   await page.goto('/');
   await page.waitForFunction(() => Boolean(window.__twin?.store));
@@ -204,6 +208,55 @@ test('手机触摸设备后操作可见，保留楼层导航，关闭恢复场�
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   } finally { await context.close(); }
 });
+for (const viewport of [{ width: 390, height: 844 }, { width: 812, height: 375 }]) {
+  test(`手机摘要 ${viewport.width}×${viewport.height}保留来源与操作，展开不改变镜头或历史`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await ready(page);
+    await page.evaluate(() => {
+      window.__twin.enterBuilding('A'); window.__twin.enterFloor(2);
+      window.__twin.showAssetDetail('A-F3-L1');
+    });
+    const toggle = page.locator('.d-summary-toggle');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('.d-scroll')).toBeHidden();
+    await expect(page.locator('.d-source')).toBeVisible();
+    await expect(page.locator('.d-health')).toContainText('本地模拟');
+    await expect(page.locator('.d-health')).toBeVisible();
+    await expect(page.locator('.d-primary-state')).toBeVisible();
+    await expect(page.locator('.d-actions .btn')).toBeVisible();
+    const compact = await page.locator('#detail').boundingBox();
+    const before = await page.evaluate(() => {
+      const e = window.__twin.engine!;
+      const fly = e.flyTo;
+      (window as any).__summaryFlights = 0;
+      e.flyTo = (...args) => { (window as any).__summaryFlights++; return fly(...args); };
+      return { position: e.camera.position.toArray(), target: e.controls.target.toArray(), offset: { ...e.camera.view }, url: location.href, length: history.length };
+    });
+    for (const selector of ['.d-summary-toggle', '.d-close', '.d-actions .btn', '.d-share']) {
+      const button = page.locator(selector);
+      const box = await button.boundingBox();
+      expect(box!.width, selector).toBeGreaterThanOrEqual(44);
+      expect(box!.height, selector).toBeGreaterThanOrEqual(44);
+      expect(await button.evaluate(el => {
+        const r = el.getBoundingClientRect(), hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        return Boolean(hit && (hit === el || el.contains(hit)));
+      }), selector).toBe(true);
+    }
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.d-scroll')).toBeVisible();
+    if (viewport.height > 460) expect((await page.locator('#detail').boundingBox())!.height).toBeGreaterThan(compact!.height + 40);
+    else expect(compact!.width).toBeLessThanOrEqual(viewport.width * .45);
+    await toggle.click();
+    await expect(page.locator('.d-scroll')).toBeHidden();
+    const after = await page.evaluate(() => {
+      const e = window.__twin.engine!;
+      return { position: e.camera.position.toArray(), target: e.controls.target.toArray(), offset: { ...e.camera.view }, url: location.href, length: history.length, flights: (window as any).__summaryFlights };
+    });
+    expect(after).toEqual({ ...before, flights: 0 });
+  });
+}
+
 test('手机电梯详情的楼层按钮完整位于详情面板内', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await ready(page);
@@ -270,6 +323,7 @@ test('手机电梯调用后仍有可读参数区，回执和操作不越界', as
     await page.setViewportSize({ width: 390, height });
     await ready(page);
     await page.evaluate(() => { window.__twin.enterBuilding('A'); window.__twin.enterFloor(2); window.__twin.showAssetDetail('A-EL1'); });
+    await page.locator('.d-summary-toggle').click();
     await page.locator('.elevator-actions .btn').nth(2).click();
     await expect(page.locator('.d-action-feedback')).toContainText('已调用：3F');
     const bounds = await page.evaluate(() => {
@@ -291,6 +345,7 @@ test('手机超长名称不挤掉操作，完整名称可在档案中查看', as
     window.__twin.store.assets.get('A-F3-L1')!.name = name;
     window.__twin.showAssetDetail('A-F3-L1');
   }, name);
+  await page.locator('.d-summary-toggle').click();
   const bounds = await page.evaluate(() => {
     const rect = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
     return { head: rect('.d-head'), body: rect('.d-scroll'), actions: rect('.d-action-section'), panel: rect('#detail') };

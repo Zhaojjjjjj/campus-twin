@@ -116,30 +116,45 @@ test('遥测仅刷新当前资产一次，接收时间变化不重写HUD或无�
   expect(result).toEqual({ selected: 1, unrelated: 0, hudMutations: 0, value: '已关闭' });
 });
 
-test('关闭再打开同资产仍等待原命令，不重复发送toggle', async ({ page }) => {
-  await configure(page, { mode: 'rest', restUrl: 'https://twin.test', restPollMs: 3000 });
-  await page.route('https://twin.test/snapshot', route => route.fulfill({ headers, json: { states: { 'A-F3-L1': { status: 'online', on: true } } } }));
-  let sends = 0;
-  let finish!: () => void;
-  const pending = new Promise<void>(resolve => { finish = resolve; });
-  await page.route('https://twin.test/command', async route => {
-    sends++;
-    await pending;
-    await route.fulfill({ headers, status: 204 });
+for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 }, { width: 812, height: 375 }]) {
+  test(`${viewport.width}×${viewport.height}关闭再打开同资产仍等待原命令，不重复发送toggle`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await configure(page, { mode: 'rest', restUrl: 'https://twin.test', restPollMs: 3000 });
+    await page.route('https://twin.test/snapshot', route => route.fulfill({ headers, json: { states: { 'A-F3-L1': { status: 'online', on: true } } } }));
+    let sends = 0;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    await page.route('https://twin.test/command', async route => {
+      sends++;
+      await pending;
+      await route.fulfill({ headers, status: 204 });
+    });
+    await ready(page);
+    await expect.poll(() => page.evaluate(() => window.__twin.store.getState('A-F3-L1')?.status)).toBe('online');
+    await page.evaluate(() => { window.__twin.enterBuilding('A'); window.__twin.enterFloor(2); window.__twin.showAssetDetail('A-F3-L1'); });
+    await page.locator('.d-actions button').click();
+    await expect.poll(() => sends).toBe(1);
+    await expect(page.locator('.d-action-feedback')).toBeVisible();
+    await expect(page.locator('.d-action-feedback')).toContainText('正在发送');
+    await expect(page.locator('.d-action-feedback')).toHaveAttribute('role', 'status');
+    await expect(page.locator('.d-action-feedback')).toHaveAttribute('aria-live', 'polite');
+    await expect(page.locator('.d-source')).toBeVisible();
+    await expect(page.locator('.d-health')).toBeVisible();
+    if (viewport.width <= 820) {
+      await expect(page.locator('.d-summary-toggle')).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.locator('.d-scroll')).toBeHidden();
+    }
+    await page.locator('.d-close').click();
+    await page.evaluate(() => window.__twin.showAssetDetail('A-F3-L1'));
+    await expect(page.locator('.d-actions button')).toBeDisabled();
+    await expect(page.locator('.d-action-note')).toContainText('等待');
+    await expect(page.locator('.d-source')).toBeVisible();
+    await expect(page.locator('.d-health')).toBeVisible();
+    finish();
+    await expect(page.locator('.d-actions button')).toBeEnabled();
+    expect(sends).toBe(1);
   });
-  await ready(page);
-  await expect.poll(() => page.evaluate(() => window.__twin.store.getState('A-F3-L1')?.status)).toBe('online');
-  await page.evaluate(() => window.__twin.showAssetDetail('A-F3-L1'));
-  await page.locator('.d-actions button').click();
-  await expect.poll(() => sends).toBe(1);
-  await page.locator('.d-close').click();
-  await page.evaluate(() => window.__twin.showAssetDetail('A-F3-L1'));
-  await expect(page.locator('.d-actions button')).toBeDisabled();
-  await expect(page.locator('.d-action-note')).toContainText('等待');
-  finish();
-  await expect(page.locator('.d-actions button')).toBeEnabled();
-  expect(sends).toBe(1);
-});
+}
 
 test('BFCache恢复幂等重启数据源，默认模拟的操作和演练仍可用', async ({ page }) => {
   await ready(page);

@@ -65,6 +65,8 @@ interface DetailRefs {
   updated: HTMLElement;
   updatedLabel: HTMLElement;
   time?: HTMLTimeElement;
+  summaryToggle: HTMLButtonElement;
+  primaryState: HTMLElement;
   scroll: HTMLElement;
   stateNote: HTMLElement;
   stateSection: HTMLElement;
@@ -101,9 +103,13 @@ interface DetailView {
   busy: Set<HTMLButtonElement>;
   commandToken: number;
   closed: boolean;
+  expanded: boolean;
+  scrollTop: number;
   scrollFrame?: number;
 }
 const views = new WeakMap<HTMLElement, DetailView>();
+const MOBILE_DETAIL = '(max-width: 820px)';
+let detailSequence = 0;
 const setText = (el: HTMLElement, text: string): void => {
   if (el.textContent !== text) el.textContent = text;
 };
@@ -123,6 +129,8 @@ const readPosition = (value: string | undefined): number | undefined => {
 function createRefs(el: HTMLElement): DetailRefs {
   // Only trusted, fixed markup and library icons enter HTML. All asset data uses textContent.
   el.classList.add('detail-card');
+  let scrollId: string;
+  do { scrollId = `detail-scroll-${++detailSequence}`; } while (document.getElementById(scrollId));
   el.innerHTML = `
     <div class="d-head">
       <span class="d-type-icon"></span>
@@ -140,11 +148,13 @@ function createRefs(el: HTMLElement): DetailRefs {
         <p class="d-status" aria-live="polite"><span class="d-status-icon" aria-hidden="true"></span><span class="d-status-text"></span></p>
         <span class="d-source" title="设备状态来源"></span>
       </div>
+      <p class="d-primary-state" aria-live="polite" hidden></p>
       <p class="d-health" role="status" hidden></p>
-      <p class="d-updated" aria-live="polite"><span class="d-updated-label"></span></p>
-    </div>
-    <div class="d-scroll">
       <p class="d-state-note" role="status" hidden>尚未收到设备状态，档案信息仍可查看。</p>
+      <p class="d-updated" aria-live="polite"><span class="d-updated-label"></span></p>
+      <button type="button" class="btn d-summary-toggle" aria-controls="${scrollId}"></button>
+    </div>
+    <div class="d-scroll" id="${scrollId}">
       <section class="d-section" aria-label="设备状态"><h3>当前状态</h3><dl></dl></section>
       <section class="d-section" aria-label="运行参数"><h3>运行参数</h3><dl></dl></section>
       <details class="d-meta-details"><summary class="d-meta-summary"><span>设备档案</span><span class="d-meta-hint"></span></summary><dl></dl></details>
@@ -160,7 +170,8 @@ function createRefs(el: HTMLElement): DetailRefs {
     typeIcon: get('.d-type-icon'), type: get('.d-type'), name: get('.d-heading h2'), close: get('.d-close'),
     navigation: get('.d-navigation'), returnResult: get('.d-return'), share: get('.d-share'),
     id: get('.d-id code'), location: get('.d-location span'), status: get('.d-status'), statusIcon: get('.d-status-icon'),
-    statusText: get('.d-status-text'), source: get('.d-source'), health: get('.d-health'), updated: get('.d-updated'), updatedLabel: get('.d-updated-label'), scroll: get('.d-scroll'),
+    statusText: get('.d-status-text'), source: get('.d-source'), health: get('.d-health'), updated: get('.d-updated'), updatedLabel: get('.d-updated-label'),
+    summaryToggle: get('.d-summary-toggle'), primaryState: get('.d-primary-state'), scroll: get('.d-scroll'),
     stateNote: get('.d-state-note'), stateSection: get('[aria-label="设备状态"]'), stateRows: get('[aria-label="设备状态"] dl'),
     metricSection: get('[aria-label="运行参数"]'), metricRows: get('[aria-label="运行参数"] dl'), meta: get('.d-meta-details'),
     metaHint: get('.d-meta-hint'), metaRows: get('.d-meta-details dl'), emptyMeta: get('.empty-state'),
@@ -222,12 +233,45 @@ function setFeedback(el: HTMLElement, view: DetailView, text: string, kind: 'sta
   syncActions(view);
 }
 
+function syncSummary(el: HTMLElement, view: DetailView): void {
+  const summary = !view.expanded;
+  if (el.classList.contains('is-summary') !== summary) el.classList.toggle('is-summary', summary);
+  const host = el.closest<HTMLElement>('.detail');
+  if (host && host.classList.contains('is-summary') !== summary) host.classList.toggle('is-summary', summary);
+  setData(el, 'detailExpanded', String(view.expanded));
+  setAttribute(view.refs.summaryToggle, 'aria-expanded', String(view.expanded));
+  setText(view.refs.summaryToggle, view.expanded ? '收起完整信息' : '展开完整信息');
+}
+
+function readingVisible(view: DetailView): boolean {
+  // CSS only hides the reading region on mobile; desktop always exposes full details.
+  return (view.expanded || !window.matchMedia(MOBILE_DETAIL).matches) && view.refs.scroll.getClientRects().length > 0;
+}
+
+function rememberScroll(el: HTMLElement, view: DetailView): void {
+  // A hidden native scroller reports zero. The WeakMap keeps the expanded reading position.
+  if (view.scrollFrame === undefined && readingVisible(view)) view.scrollTop = view.refs.scroll.scrollTop;
+  setData(el, 'scrollTop', String(view.scrollTop));
+}
+
 function installEvents(el: HTMLElement): void {
   // The element owns exactly one delegation; neither buttons nor telemetry close over old callbacks.
   el.addEventListener('click', event => {
     const view = views.get(el);
     const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null;
     if (!view || !button || !el.contains(button)) return;
+    if (button === view.refs.summaryToggle) {
+      rememberScroll(el, view);
+      if (view.scrollFrame !== undefined) cancelAnimationFrame(view.scrollFrame);
+      view.scrollFrame = undefined;
+      delete el.dataset.restoreScrollTop;
+      const returnFocus = view.expanded && view.refs.scroll.contains(document.activeElement);
+      view.expanded = !view.expanded;
+      if (returnFocus) button.focus({ preventScroll: true });
+      syncSummary(el, view);
+      if (view.expanded && view.scrollTop > 0) restoreScroll(el, view, view.scrollTop);
+      return;
+    }
     if (button === view.refs.close) {
       view.closed = true;
       view.commandToken++;
@@ -281,19 +325,23 @@ function installEvents(el: HTMLElement): void {
   }, true);
   el.addEventListener('scroll', event => {
     const view = views.get(el);
-    if (view && event.target === view.refs.scroll && el.dataset.restoreScrollTop === undefined) {
-      setData(el, 'scrollTop', String(view.refs.scroll.scrollTop));
-    }
+    if (view && event.target === view.refs.scroll) rememberScroll(el, view);
   }, { capture: true, passive: true });
 }
 
 function restoreScroll(el: HTMLElement, view: DetailView, scrollTop: number): void {
+  view.scrollTop = scrollTop;
   view.refs.scroll.scrollTop = scrollTop;
   setData(el, 'scrollTop', String(scrollTop));
   setData(el, 'restoreScrollTop', String(scrollTop));
   if (view.scrollFrame !== undefined) cancelAnimationFrame(view.scrollFrame);
   const restore = (): boolean => {
     if (views.get(el) !== view) return false;
+    if (!readingVisible(view)) {
+      delete el.dataset.restoreScrollTop;
+      view.scrollFrame = undefined;
+      return false;
+    }
     view.refs.scroll.scrollTop = scrollTop;
     return true;
   };
@@ -301,7 +349,8 @@ function restoreScroll(el: HTMLElement, view: DetailView, scrollTop: number): vo
     if (!restore()) return;
     view.scrollFrame = requestAnimationFrame(() => {
       if (!restore()) return;
-      setData(el, 'scrollTop', String(view.refs.scroll.scrollTop));
+      view.scrollTop = view.refs.scroll.scrollTop;
+      setData(el, 'scrollTop', String(view.scrollTop));
       delete el.dataset.restoreScrollTop;
       view.scrollFrame = undefined;
     });
@@ -334,7 +383,8 @@ export function renderDetail(
     view = {
       id: info.id, refs: createRefs(el), stateRows: new Map(), metricRows: new Map(), metaRows: new Map(), actionButtons: [],
       buttons, onClose, disabled: false, actionNote: '', feedback: el.dataset.detailFeedback ?? '',
-      feedbackKind: el.dataset.detailFeedbackKind === 'error' ? 'error' : 'status', busy: new Set(), commandToken: 0, closed: false
+      feedbackKind: el.dataset.detailFeedbackKind === 'error' ? 'error' : 'status', busy: new Set(), commandToken: 0, closed: false,
+      expanded: !window.matchMedia(MOBILE_DETAIL).matches, scrollTop: readPosition(el.dataset.scrollTop) ?? 0
     };
     views.set(el, view);
     if (!previous) installEvents(el);
@@ -350,8 +400,10 @@ export function renderDetail(
   refs.navigation.hidden = !navigation;
   refs.returnResult.hidden = !navigation?.returnLabel || !navigation.onReturn;
   setText(refs.returnResult, navigation?.returnLabel ?? '');
-  const pendingScroll = readPosition(el.dataset.restoreScrollTop);
-  const scrollTop = initial ? readPosition(el.dataset.scrollTop) ?? 0 : pendingScroll ?? refs.scroll.scrollTop;
+  const pendingScroll = current.scrollFrame !== undefined;
+  if (!initial) rememberScroll(el, current);
+  const scrollTop = current.scrollTop;
+  syncSummary(el, current);
   if (current.type !== info.type) {
     refs.typeIcon.innerHTML = icon(ASSET_ICON[info.type] ?? 'sensor');
     setText(refs.type, ASSET_TYPE_NAME[info.type] ?? '设备');
@@ -403,6 +455,10 @@ export function renderDetail(
   if (state?.open !== undefined) fields.push({ key: 'open', label: info.type === 'door' ? '门体状态' : info.type === 'hydrant' ? '箱门状态' : '开合状态', value: state.open ? '已打开' : '已关闭' });
   if (state?.occupied !== undefined) fields.push({ key: 'occupied', label: '使用状态', value: state.occupied ? '使用中' : '空闲' });
   const metrics = Object.entries(state?.metrics ?? {}).map(([label, value]) => ({ key: label, label, value: formatMetric(label, value) }));
+  const primaryFields = info.type === 'elevator' ? metrics.filter(field => field.key === '楼层' || field.key === '状态') : fields.slice(0, 1);
+  const primary = status === 'unknown' ? [] : primaryFields.length ? primaryFields : metrics.slice(0, 1);
+  setText(refs.primaryState, primary.map(field => `${field.label}：${field.value}`).join(' · '));
+  refs.primaryState.hidden = !primary.length;
   syncRows(refs.stateRows, current.stateRows, fields, 'kv state-row');
   syncRows(refs.metricRows, current.metricRows, metrics, 'kv state-row d-metric-row', info.type === 'elevator' ? '楼层' : undefined);
   // Empty live sections leave the scroll layout, but their cached containers can be reused.
@@ -455,9 +511,11 @@ export function renderDetail(
                 : info.type === 'elevator' ? '选择目标楼层' : `指令发送至${sourceLabel}`;
   syncActions(current);
   setData(el, 'metaOpen', String(refs.meta.open));
-  refs.scroll.scrollTop = scrollTop;
   setData(el, 'scrollTop', String(scrollTop));
-  // Restore seeded positions after mounting, but do not queue a default zero that could
-  // overwrite a user who starts reading before the next animation frame.
-  if ((initial && scrollTop > 0) || pendingScroll !== undefined) restoreScroll(el, current, scrollTop);
+  if (current.expanded || !window.matchMedia(MOBILE_DETAIL).matches) {
+    refs.scroll.scrollTop = scrollTop;
+    // Restore seeded positions after mounting, but never submit hidden native zero or
+    // queue a default zero that could overwrite someone who immediately starts reading.
+    if ((initial && scrollTop > 0) || pendingScroll) restoreScroll(el, current, scrollTop);
+  }
 }

@@ -19,7 +19,11 @@ for (const exit of ['floor', 'building', 'campus', 'other-building'] as const) {
     });
     expect((await hidden()).every(value => !value)).toBe(true);
     if (exit === 'floor') await page.evaluate(() => window.__twin.enterFloor(3));
-    else if (exit === 'building') await page.keyboard.press('Escape');
+    else if (exit === 'building') {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+    }
     else if (exit === 'campus') await page.evaluate(() => window.__twin.goCampus());
     else await page.evaluate(() => window.__twin.enterBuilding('B'));
     expect((await hidden()).every(Boolean)).toBe(true);
@@ -259,6 +263,8 @@ test('房间聚焦后退出恢复标签，再展开仍按展开规则隐藏房�
   expect(focused.length).toBeGreaterThan(0);
   expect(focused.every(value => value === false)).toBe(true);
 
+  // Room focus exits to the floor overview first, then to the building.
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   const afterLeave = await roomLabelsFor(1);
   expect(afterLeave.length).toBeGreaterThan(0);

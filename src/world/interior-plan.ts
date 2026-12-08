@@ -2,6 +2,13 @@
 import type { BuildingCfg } from '../config/campus';
 
 export type RoomKind = 'reception' | 'exhibition' | 'cafe' | 'lounge' | 'work' | 'meeting' | 'studio' | 'library' | 'training' | 'executive' | 'lab' | 'workshop' | 'rack' | 'noc' | 'utility' | 'auditorium' | 'dining' | 'seminar';
+/** Human-facing programme label, distinct from a room's own title. */
+export const ROOM_KIND_LABEL: Record<RoomKind, string> = {
+  reception: '接待前厅', exhibition: '展示空间', cafe: '茶歇交流', lounge: '休息区', work: '研发办公',
+  meeting: '会议空间', studio: '工作室', library: '阅览与档案', training: '培训空间', executive: '管理办公',
+  lab: '实验测试', workshop: '制作工坊', rack: '机房', noc: '监控值守', utility: '设备辅助',
+  auditorium: '报告厅', dining: '餐饮区', seminar: '研讨空间'
+};
 export interface PlanRect { x0: number; x1: number; z0: number; z1: number }
 export interface PlannedRoom extends PlanRect {
   id: string; kind: RoomKind; title: string;
