@@ -1,4 +1,5 @@
 /** Central asset state; business state, transport health and reception freshness are independent. */
+import { isLate } from '../../shared/telemetry-order.mjs';
 import type {
   AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceCapabilities, SourceHealth,
   TwinCommand, TwinSource, CommandReturn, CommandReceipt
@@ -57,6 +58,7 @@ class TwinStore {
     this.src = src;
     this.capabilities = src.capabilities ? { ...src.capabilities } : { readOnly: false };
     if (replacing) {
+      this.events.detachSource();
       this.clearSourceState();
       this.drillActive = this.sourceAlarmActive = false;
       if (this.alarmActive) {
@@ -149,6 +151,7 @@ class TwinStore {
     const checked = validateAssetPatch(info, parsed.value);
     if (!checked.ok) { this.diagnostics.report(checked.reason); return false; }
     const previousState = this.states.get(id);
+    if (isLate(previousState, checked.value)) return false;
     const next: AssetState = { ...(previousState ?? { status: 'unknown' }), ...checked.value };
     this.states.set(id, next);
     // Commit before callbacks so a reentrant explicit status write supersedes this one.
@@ -189,7 +192,9 @@ class TwinStore {
         this.elevatorTel.set(e.tel.id, e.tel);
         this.elevSubs.forEach(cb => cb(e.tel));
         if (generation !== this.sourceGeneration) return false;
+        // Elevator packets use their own legacy unsequenced protocol.
         return this.setState(e.tel.id, {
+          ...(this.src?.kind === 'mock' ? {seq: (this.states.get(e.tel.id)?.seq ?? 0) + 1} : {}),
           status: 'online', metrics: {
             楼层: e.tel.floor,
             状态: e.tel.status === 'moving' ? '运行中' : e.tel.status === 'doors' ? '开关门' : '待客',

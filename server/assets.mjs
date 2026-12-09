@@ -1,0 +1,119 @@
+import { randomUUID } from 'node:crypto';
+
+const attributes = ['name', 'source', 'externalId', 'buildingId', 'floorIdx', 'roomId', 'modelId'];
+const bad = (status, message) => {
+  throw Object.assign(new Error(message), { status });
+};
+export function createAssetRegistry(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS physical_assets(id TEXT PRIMARY KEY, source TEXT NOT NULL, externalId TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS asset_binding ON physical_assets(source,externalId) WHERE externalId<>'';
+    CREATE UNIQUE INDEX IF NOT EXISTS asset_model_binding ON physical_assets(json_extract(data,'$.modelId')) WHERE json_extract(data,'$.modelId')<>'';
+    CREATE TABLE IF NOT EXISTS asset_changes(seq INTEGER PRIMARY KEY,assetId TEXT NOT NULL,changedAt TEXT NOT NULL,changedBy TEXT NOT NULL,reason TEXT NOT NULL,snapshot TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS asset_history_lookup ON asset_changes(assetId,seq)`);
+  const parse = row => (row ? JSON.parse(row.data) : null);
+  const get = id => parse(db.prepare('SELECT data FROM physical_assets WHERE id=?').get(id));
+  function save(id, input, actor) {
+    const creating = !id;
+    if (creating) id = input.id ?? randomUUID();
+    if (
+      typeof id !== 'string' ||
+      !id.trim() ||
+      id.length > 128 ||
+      /[\/\x00-\x1f]/.test(id) ||
+      ['.', '..'].includes(id)
+    )
+      bad(400, '资产编号无效');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = get(id);
+      if (creating && previous) bad(409, '资产编号已存在');
+      if (!creating && !previous) bad(404, '资产不存在');
+      if (input.id !== undefined && input.id !== id) bad(400, '实物编号不可修改');
+      if (input.revision !== undefined && input.revision !== previous?.revision)
+        bad(409, '资产已更新，请刷新后核对');
+      const asset = { id };
+      for (const key of attributes) {
+        const value = Object.hasOwn(input, key) ? input[key] : previous?.[key];
+        if (key === 'floorIdx') {
+          if (value != null && (!Number.isSafeInteger(value) || value < 0 || value > 999))
+            bad(400, '楼层索引无效');
+          asset[key] = value ?? null;
+        } else {
+          if (value != null && (typeof value !== 'string' || value.length > 200 || /[\x00-\x1f]/.test(value)))
+            bad(400, '资产字段格式无效');
+          asset[key] = (value ?? '').trim();
+        }
+      }
+      if (!asset.name || Boolean(asset.source) !== Boolean(asset.externalId))
+        bad(400, '请填写名称，并成对填写来源和外部编号');
+      const reason = input.reason ?? '';
+      if (typeof reason !== 'string' || reason.length > 500) bad(400, '变更说明无效');
+      if (previous && attributes.every(k => asset[k] === previous[k])) {
+        db.exec('COMMIT');
+        return previous;
+      }
+      asset.updatedAt = new Date().toISOString();
+      asset.revision = (previous?.revision ?? 0) + 1;
+      const data = JSON.stringify(asset);
+      db.prepare(
+        'INSERT INTO physical_assets VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,externalId=excluded.externalId,data=excluded.data'
+      ).run(id, asset.source, asset.externalId, data);
+      db.prepare(
+        'INSERT INTO asset_changes(assetId,changedAt,changedBy,reason,snapshot) VALUES(?,?,?,?,?)'
+      ).run(id, asset.updatedAt, actor, reason, data);
+      db.exec('COMMIT');
+      return asset;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      if (error.errcode === 2067) bad(409, '外部设备或模型对象已绑定其他实物资产');
+      throw error;
+    }
+  }
+  return {
+    get,
+    create: (input, actor) => save(null, input, actor),
+    update: save,
+    list: () => db.prepare('SELECT data FROM physical_assets ORDER BY id').all().map(parse),
+    findByExternalId: (externalId, source) =>
+      parse(
+        db.prepare('SELECT data FROM physical_assets WHERE source=? AND externalId=?').get(source, externalId)
+      ),
+    history: id =>
+      db
+        .prepare(
+          'SELECT changedAt,changedBy,reason,snapshot FROM asset_changes WHERE assetId=? ORDER BY seq DESC'
+        )
+        .all(id)
+        .map(e => ({ ...e, snapshot: JSON.parse(e.snapshot) }))
+  };
+}
+
+export function handleAssets({ registry, user, req, res, path, body }) {
+  const match = /^\/api\/assets(?:\/([^/]+)(?:\/(history))?)?$/.exec(path);
+  if (!match) bad(404, '资产接口不存在');
+  const [, id, suffix] = match;
+  let key;
+  try {
+    key = id && decodeURIComponent(id);
+  } catch {
+    bad(400, '资产编号无效');
+  }
+  let data;
+  if (req.method === 'GET') {
+    if (key && !registry.get(key)) bad(404, '资产不存在');
+    data = !key
+      ? { assets: registry.list(), role: user.role }
+      : suffix
+        ? { history: registry.history(key) }
+        : { asset: registry.get(key) };
+  } else {
+    if (user.role !== 'admin') bad(403, '仅管理员可维护资产台账');
+    if (req.method === 'POST' && !key) {
+      data = { asset: registry.create(body, user.name) };
+      res.statusCode = 201;
+    } else if (req.method === 'PATCH' && key && !suffix)
+      data = { asset: registry.update(key, body, user.name) };
+    else bad(405, '请求方法无效');
+  }
+  res.end(JSON.stringify(data));
+}

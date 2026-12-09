@@ -9,9 +9,10 @@ import { buildBuilding, type BuildingBuild } from './world/building';
 import type { PropHandle } from './world/props';
 import { store } from './data/store';
 import { MockTwinSource } from './data/mockSource';
-import { RestTwinSource, WsTwinSource, UnavailableTwinSource } from './data/remoteSource';
-import { compileAssetMapping, type CompiledAssetMapping } from './data/assetMapping';
-import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth, type TwinSource } from './data/types';
+import { configuredSource } from './data/configuredSource';
+import { getModelAssets } from './data/modelCatalog';
+import { createInteriorPlan } from './world/interior-plan';
+import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth } from './data/types';
 import { createHud, type HudSceneLayout } from './ui/hud';
 import { createWorkspace } from './ui/workspace';
 import { ViewBookmarks } from './data/bookmarks';
@@ -30,25 +31,34 @@ const engine = (() => {
 })();
 const campus = buildCampus();
 engine.scene.add(campus.group);
-const buildings = CAMPUS.buildings.map(buildBuilding);
 const handles = new Map<string, PropHandle>();
-for (const building of buildings) {
-  engine.scene.add(building.group);
-  for (const floor of building.floors) {
-    for (const asset of floor.assets) {
-      store.register(asset.info);
-      if (asset.handle) handles.set(asset.info.id, asset.handle);
-      store.on(asset.info.id, state => building.applyState(asset.info.id, state));
-    }
-    for (const pick of floor.instPicks) {
-      pick.mesh.userData.pick = { kind: 'asset', id: '', resolve: pick.resolve };
-    }
+for (const info of getModelAssets()) store.register(info);
+const buildings = CAMPUS.buildings.map(cfg => buildBuilding(cfg, floor => {
+  for (const asset of floor.assets) {
+    const id = asset.info.id;
+    if (asset.handle) handles.set(id, asset.handle);
+    const state = store.getState(id);
+    if (state) floor.applyState(id, state);
+    floor.applyFreshness(id, store.getFreshness(id));
   }
-}
+  for (const pick of floor.instPicks) pick.mesh.userData.pick = { kind:'asset', id:'', resolve:pick.resolve };
+}));
+const buildingById = new Map(buildings.map(building => [building.cfg.id, building]));
+for (const building of buildings) engine.scene.add(building.group);
+store.onAny((id, state) => {
+  const info = store.assets.get(id);
+  if (!info || info.type === 'elevator') return;
+  const building = buildingById.get(info.buildingId);
+  building?.applyState(id, state);
+  if (mode === 'floor' && currentBuilding === building && currentFloor === info.floorIdx) refreshFloorStatusSummary();
+});
 
 let mode: 'campus' | 'building' | 'floor' = 'campus';
 let currentBuilding: BuildingBuild | null = null;
 let currentFloor = -1;
+let statusLayerEnabled = false;
+let statusExceptionsOnly = false;
+let statusLayerBuilding: BuildingBuild | null = null;
 let view: 'perspective' | 'top' = 'perspective';
 let currentRoom = '';
 let detailReturnRoom = '';
@@ -73,7 +83,7 @@ const spatialCatalog: SpatialCatalog = {
   assets: store.assets,
   hasRoom(buildingId, floorIdx, id) {
     const building = buildings.find(b => b.cfg.id === buildingId);
-    const plan = building?.floors[floorIdx]?.group.userData.interiorPlan as InteriorPlan | undefined;
+    const plan = building && createInteriorPlan(building.cfg, floorIdx);
     return Boolean(plan?.rooms.some(room => room.id === id));
   },
   elevatorFloor: id => store.elevatorTel.get(id)?.floor
@@ -98,6 +108,15 @@ const hud = createHud(document.getElementById('ui') as HTMLElement, {
   onFloor: enterFloor,
   onRoom: focusRoom,
   onWorkspace(section) { workspace.open(section); },
+  onStatusLayer(enabled, exceptionsOnly) {
+    const wasEnabled = statusLayerEnabled;
+    statusLayerEnabled = enabled;
+    statusExceptionsOnly = exceptionsOnly;
+    if (mode === 'floor' && currentBuilding && (enabled || wasEnabled)) {
+      currentBuilding.setStatusLayer(enabled, exceptionsOnly);
+    }
+    refreshFloorStatusSummary();
+  },
   onHome: goCampus,
   onBuildingLevel: goBuildingLevel,
   onLayout: () => queueSceneLayout(),
@@ -132,6 +151,14 @@ hud.setBuildings(CAMPUS.buildings.map(b => ({ id: b.id, name: b.name, desc: b.de
 hud.setContext('campus');
 hud.setView('perspective');
 hud.setClock('10:00');
+hud.setStatusLayer(statusLayerEnabled, statusExceptionsOnly);
+store.onFreshness((id, freshness) => {
+  const info = store.assets.get(id);
+  if (!info || info.type === 'elevator') return;
+  const building = buildingById.get(info.buildingId);
+  building?.applyFreshness(id, freshness);
+  if (mode === 'floor' && currentBuilding === building && currentFloor === info.floorIdx) refreshFloorStatusSummary();
+});
 const workspace = createWorkspace(document.getElementById('ui') as HTMLElement, {
   buildings: CAMPUS.buildings,
   assets: store.assets,
@@ -141,6 +168,10 @@ const workspace = createWorkspace(document.getElementById('ui') as HTMLElement, 
   onState: cb => store.onAny(() => cb()),
   onFreshness: cb => store.onFreshness(cb),
   onHealth: cb => store.onHealth(cb),
+  mapping: DATA_SOURCE.assetMapping,
+  simulateSensor() {
+    if (source instanceof MockTwinSource && store.sourceHealth.kind === 'mock') source.toggleDemoSensor();
+  },
   bookmarks: new ViewBookmarks(spatialCatalog),
   events: store.events,
   getView: () => normalizeSpatialView(captureSpatialView(true), spatialCatalog).view,
@@ -172,32 +203,7 @@ store.events.onChange(record => {
   });
 });
 store.onAlarm(on => hud.alarm(on));
-let compiledAssetMapping: CompiledAssetMapping | undefined;
-let sourceConfigError: string | undefined;
-if (DATA_SOURCE.assetMapping !== undefined) {
-  if (DATA_SOURCE.mode === 'mock') {
-    sourceConfigError = '资产映射只能用于 WebSocket 或 REST，不支持模拟数据源';
-  } else {
-    const compiled = compileAssetMapping(DATA_SOURCE.assetMapping, store.assets);
-    if (!compiled.ok) sourceConfigError = compiled.reason;
-    else compiledAssetMapping = compiled.value;
-  }
-}
-const sourceOptions = compiledAssetMapping ? { mapping: compiledAssetMapping } : undefined;
-let source: TwinSource;
-if (sourceConfigError) {
-  source = new UnavailableTwinSource('unknown', sourceConfigError);
-} else if (DATA_SOURCE.mode === 'ws') {
-  source = DATA_SOURCE.wsUrl
-    ? new WsTwinSource(DATA_SOURCE.wsUrl, sourceOptions)
-    : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址');
-} else if (DATA_SOURCE.mode === 'rest') {
-  source = DATA_SOURCE.restUrl
-    ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs, undefined, sourceOptions)
-    : new UnavailableTwinSource('rest', '配置错误：未设置 REST 地址');
-} else {
-  source = new MockTwinSource();
-}
+const source = configuredSource();
 const sourcePresentationKey = (health: SourceHealth) => JSON.stringify([
   store.sourceLabel, health.kind, health.status, health.error,
   store.sourceCapabilities.readOnly, store.sourceCapabilities.reason
@@ -400,6 +406,20 @@ function frameRoom(id: string, duration = .75, viewport?: FrameViewport) {
     { target, direction, minDistance: engine.controls.minDistance });
 }
 
+function refreshFloorStatusSummary() {
+  const summary = mode === 'floor' && currentBuilding
+    ? currentBuilding.floors[currentFloor]?.statusSummary()
+    : undefined;
+  hud.setFloorStatusSummary(summary ?? { total: 0, counts: { unknown: 0, online: 0, offline: 0, warning: 0, alarm: 0 }, stale: 0 });
+}
+function syncStatusLayerForScene() {
+  const next = mode === 'floor' ? currentBuilding : null;
+  if (statusLayerBuilding && statusLayerBuilding !== next && statusLayerEnabled) {
+    statusLayerBuilding.setStatusLayer(false, statusExceptionsOnly);
+  }
+  if (next && next !== statusLayerBuilding) next.setStatusLayer(statusLayerEnabled, statusExceptionsOnly);
+  statusLayerBuilding = next;
+}
 function syncScene() {
   engine.setInteriorLighting(mode === 'floor');
   campus.group.visible = mode === 'campus';
@@ -408,6 +428,9 @@ function syncScene() {
     b.setHighlighted(b.cfg.id === hoverBuildingId || b === currentBuilding);
   }
   hud.setContext(mode, currentBuilding?.cfg.id, currentFloor < 0 ? undefined : currentFloor);
+  hud.setStatusLayer(statusLayerEnabled, statusExceptionsOnly);
+  syncStatusLayerForScene();
+  refreshFloorStatusSummary();
   hud.setExploded(exploded);
   hud.tooltip(null);
 }
@@ -571,7 +594,7 @@ function mountAssetDetail(id: string, bounds = assetBounds(id), located = false)
       source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id),
       capabilities: store.sourceCapabilities
     }, {
-      returnLabel: origin === 'search' ? '返回搜索结果' : origin === 'events' ? '返回事件结果' : undefined,
+      returnLabel: origin === 'search' ? '返回搜索结果' : origin === 'events' ? '返回事件结果' : origin === 'orders' ? '返回当前工单' : undefined,
       onReturn: () => workspace.returnToResults(id, el.querySelector<HTMLButtonElement>('.d-return') ?? undefined),
       onShare: () => workspace.open('share', el.querySelector<HTMLButtonElement>('.d-share') ?? undefined)
     });

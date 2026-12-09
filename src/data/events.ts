@@ -49,6 +49,15 @@ export class SessionEvents {
     return () => { this.listeners.delete(listener); };
   }
 
+  detachSource(): void {
+    const active = [...this.live.values()].map(event => this.withImpact(event));
+    this.live.clear();
+    this.drillAffected.clear();
+    for (const event of active) {
+      this.archive({ ...event, active: false, updatedAtMs: Date.now(), message: '数据源已切换，恢复状态未确认' });
+    }
+  }
+
   addLog(text: string): void {
     const title = text.trim().slice(0, 1000);
     if (!title) return;

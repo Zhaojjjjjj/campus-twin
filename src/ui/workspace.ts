@@ -1,3 +1,9 @@
+import { watchOverdueIncidents } from './incidentReminder';
+import { mountAssetRegistry } from './assetRegistry';
+import { mountIncidentLedger } from './incidentLedger';
+import { mountMappingChecklist } from './mappingChecklist';
+import type { AssetMappingConfig } from '../data/assetMapping';
+import { createOrderPane } from './orders';
 import { AssetSearch, type AssetSearchFilters } from '../data/search';
 import type { ViewBookmark, ViewBookmarks } from '../data/bookmarks';
 import type { SessionEvent, SessionEvents } from '../data/events';
@@ -5,7 +11,7 @@ import { ASSET_TYPE_NAME, floorLabel, type AssetFreshness, type AssetInfo, type 
 import { presentDataQuality, presentStatus } from './dataQuality';
 import { withSpatialHash, type SpatialViewV1 } from '../navigation';
 
-export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events';
+export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events' | 'orders' | 'mapping' | 'incidents' | 'assets';
 
 export interface WorkspaceOptions {
   buildings: readonly { id: string; name: string; floors: number }[];
@@ -16,6 +22,8 @@ export interface WorkspaceOptions {
   onState(cb: () => void): () => void;
   onFreshness(cb: (id: string, freshness: AssetFreshness) => void): () => void;
   onHealth(cb: (health: SourceHealth) => void): () => void;
+  simulateSensor(): void;
+  mapping?: AssetMappingConfig;
   bookmarks: ViewBookmarks;
   events: SessionEvents;
   getView(): SpatialViewV1;
@@ -26,7 +34,7 @@ export interface WorkspaceOptions {
   onOriginChange(): void;
 }
 
-type ResultSection = 'search' | 'events';
+type ResultSection = 'search' | 'events' | 'orders';
 interface ResultOrigin { section: ResultSection; resultId: string; assetId: string; scrollTop: number }
 
 export interface Workspace {
@@ -84,6 +92,8 @@ function reconcile(list: HTMLElement, rows: readonly HTMLElement[]): void {
 
 /** A single lazy native modal; no device state is copied into the workspace. */
 export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): Workspace {
+  let orders: ReturnType<typeof createOrderPane>;
+  let stopOperations: (()=>void) | undefined;
   let dialog: HTMLDialogElement | undefined;
   let section: WorkspaceSection = 'search';
   let destroyed = false;
@@ -203,6 +213,8 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
   const close = (restore = true): void => {
     if (!dialog?.open) return;
     sessionOpen = false;
+    stopOperations?.(); stopOperations=undefined;
+    orders?.stopBackupWatch();
     generation++;
     cancelFrame();
     dialog.close();
@@ -427,11 +439,21 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     locate.setAttribute('aria-describedby', title.id);
     read.setAttribute('aria-describedby', title.id);
     actions.append(locate, read);
+    if (event.kind === 'incident' && event.assetId) {
+      const assign = element('button', 'workspace-button', '派单');
+      assign.type = 'button';
+      assign.dataset.action = 'assign';
+      assign.setAttribute('aria-describedby', title.id);
+      actions.append(assign);
+    }
     node.append(heading, message, quality, details, actions);
     return { node, title, message, meta, status, quality, qualitySummary, qualityTimeLabel, qualityTime, time, readState, locate, read };
   };
 
   const renderEvents = (): void => {
+    const demo = $<HTMLButtonElement>('#simulate-sensor');
+    demo.hidden = options.getHealth().kind !== 'mock';
+    demo.disabled = options.getHealth().status !== 'connected';
     const active = options.events.active;
     const all = new Map(options.events.history.map(item => [item.id, item]));
     for (const item of active) all.set(item.id, item);
@@ -495,10 +517,21 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     if (pane === 'search') renderSearch();
     else if (pane === 'bookmarks') renderBookmarks();
     else if (pane === 'share') renderShare();
-    else renderEvents();
+    else if (pane === 'orders') void orders.list();
+    else if (pane === 'events') renderEvents();
+    else if (pane === 'assets') {
+      stopOperations?.();
+      stopOperations=mountAssetRegistry($('#workspace-pane-assets'),options.assets,id=>navigate(()=>options.locateAsset(id)),()=>showSection('orders'));
+    } else if (pane === 'incidents') {
+      stopOperations?.();
+      stopOperations=mountIncidentLedger($('#workspace-pane-incidents'),event=>{showSection('orders');void orders.draft(event);},
+        id=>{showSection('orders');void orders.list('',id);},()=>showSection('orders'));
+    }
   };
   const showSection = (next: WorkspaceSection): void => {
     if (section !== next) {
+      stopOperations?.(); stopOperations=undefined;
+      if (section === 'orders') orders.stopBackupWatch();
       generation++;
       cancelFrame();
     }
@@ -532,6 +565,10 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         <button type="button" id="workspace-tab-bookmarks" data-workspace-section="bookmarks" aria-controls="workspace-pane-bookmarks" aria-pressed="false">收藏视图</button>
         <button type="button" id="workspace-tab-share" data-workspace-section="share" aria-controls="workspace-pane-share" aria-pressed="false">分享链接</button>
         <button type="button" id="workspace-tab-events" data-workspace-section="events" aria-controls="workspace-pane-events" aria-pressed="false">会话事件</button>
+        <button type="button" id="workspace-tab-orders" data-workspace-section="orders" aria-controls="workspace-pane-orders" aria-pressed="false">交接台账</button>
+        <button type="button" id="workspace-tab-assets" data-workspace-section="assets" aria-controls="workspace-pane-assets" aria-pressed="false">实物资产</button>
+        <button type="button" id="workspace-tab-incidents" data-workspace-section="incidents" aria-controls="workspace-pane-incidents" aria-pressed="false">共享事件</button>
+        <button type="button" id="workspace-tab-mapping" data-workspace-section="mapping" aria-controls="workspace-pane-mapping" aria-pressed="false">接入核对</button>
       </nav>
       <section id="workspace-pane-search" class="workspace-pane workspace-search-pane" data-workspace-pane="search" aria-labelledby="workspace-tab-search">
         <form class="workspace-search-form" role="search">
@@ -557,12 +594,27 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         <div class="workspace-share-content"><h3>让链接指向这个空间</h3><p class="workspace-share-note">保留楼栋、楼层、房间或设备目标，以及视角、展开状态与场景时间。不包含实时设备状态，也不上传任何数据。</p><label class="workspace-field" for="workspace-share-link"><span>当前视图链接</span><input type="text" inputmode="url" id="workspace-share-link" readonly spellcheck="false" /></label><button type="button" class="workspace-button workspace-primary" id="workspace-share-copy">复制当前视图链接</button><p id="share-feedback" class="workspace-share-feedback" role="status" aria-live="polite"></p><p class="workspace-share-footnote">接收端按自己的屏幕构图；打开同一链接不代表设备状态相同。</p></div>
       </section>
       <section id="workspace-pane-events" class="workspace-pane workspace-events-pane" data-workspace-pane="events" aria-labelledby="workspace-tab-events" hidden>
-        <div class="workspace-event-toolbar"><div class="workspace-event-filters" role="group" aria-label="会话事件筛选"><button type="button" data-event-filter="active" aria-pressed="true">活动告警</button><button type="button" data-event-filter="all" aria-pressed="false">全部事件</button><button type="button" data-event-filter="unread" aria-pressed="false">未读</button></div><span id="workspace-active-count" aria-live="polite"></span></div>
+        <div class="workspace-event-toolbar"><div class="workspace-event-filters" role="group" aria-label="会话事件筛选"><button type="button" data-event-filter="active" aria-pressed="true">活动告警</button><button type="button" data-event-filter="all" aria-pressed="false">全部事件</button><button type="button" data-event-filter="unread" aria-pressed="false">未读</button></div><button type="button" class="workspace-button" id="simulate-sensor" hidden>模拟传感器离线 / 恢复</button><span id="workspace-active-count" aria-live="polite"></span></div>
         <div class="workspace-event-note"><p>本会话已读不代表设备恢复或服务端确认。</p><span id="workspace-event-summary" role="status" aria-live="polite"></span></div>
         <div class="workspace-list-scroll"><ul class="workspace-list" id="workspace-event-list" aria-label="会话事件列表"></ul><p class="workspace-empty" id="workspace-event-empty"></p></div>
         <footer class="workspace-pagination" aria-label="会话事件分页"><button type="button" class="workspace-button" id="workspace-event-prev">上一页</button><span id="workspace-event-page" class="workspace-event-page-label" aria-live="polite"></span><button type="button" class="workspace-button" id="workspace-event-next">下一页</button></footer>
-      </section>`;
+      </section>
+      <section id="workspace-pane-assets" class="workspace-pane order-pane" data-workspace-pane="assets" aria-labelledby="workspace-tab-assets" hidden></section>
+      <section id="workspace-pane-incidents" class="workspace-pane order-pane" data-workspace-pane="incidents" aria-labelledby="workspace-tab-incidents" hidden></section>
+      <section id="workspace-pane-mapping" class="workspace-pane order-pane" data-workspace-pane="mapping" aria-labelledby="workspace-tab-mapping" hidden></section>
+      <section id="workspace-pane-orders" class="workspace-pane order-pane" data-workspace-pane="orders" aria-labelledby="workspace-tab-orders" hidden></section>`;
     root.append(dialog);
+    mountMappingChecklist($('#workspace-pane-mapping'), options.assets, options.mapping, options.getFreshness,
+      () => options.getHealth().kind === 'mock' ? '模拟数据' : options.getHealth().kind);
+    orders = createOrderPane($('#workspace-pane-orders'), options.assets, () => options.getHealth().kind,
+      (id, orderId) => navigate(() => {
+        options.locateAsset(id);
+        if (orderId) {
+          origin = { section: 'orders', assetId: id, resultId: orderId, scrollTop: 0 };
+          options.onOriginChange();
+        }
+      }), () => options.events.history);
+    $('#simulate-sensor').addEventListener('click', () => options.simulateSensor(), { signal: listeners.signal });
     search = new AssetSearch(options.assets.values());
     const signal = listeners.signal;
     for (const type of ['popstate', 'hashchange']) window.addEventListener(type, () => schedule('share'), { signal });
@@ -581,6 +633,8 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     dialog.addEventListener('close', () => {
       if (dialog?.open || !sessionOpen) return;
       sessionOpen = false;
+      stopOperations?.(); stopOperations=undefined;
+      orders?.stopBackupWatch();
       generation++;
       cancelFrame();
       restoreFocus();
@@ -653,18 +707,24 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       if (button.dataset.action === 'read') options.events.markRead(id);
       else {
         const item = [...options.events.active, ...options.events.history].find(item => item.id === id);
-        if (item?.assetId && options.assets.has(item.assetId)) activateResult('events', id, item.assetId);
+        if (button.dataset.action === 'assign' && item?.assetId && item.kind === 'incident') {
+          showSection('orders');
+          orders.draft(item);
+        } else if (item?.assetId && options.assets.has(item.assetId)) activateResult('events', id, item.assetId);
       }
     }, { signal });
     disposers.push(options.onState(() => schedule('search')),
       options.onFreshness(id => scheduleQuality(id)),
       options.onHealth(() => scheduleQuality()),
       options.bookmarks.onChange(() => schedule('bookmarks')),
-      options.events.onChange(() => schedule('events')));
+      options.events.onChange(event => {
+        if (event.kind === 'incident' && event.resolvedAtMs) void orders.recover(event);
+        schedule('events');
+      }));
     return dialog;
   };
 
-  return {
+  const workspace: Workspace = {
     open(next, opener) {
       if (destroyed) return;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
@@ -679,7 +739,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         sessionOpen = true;
       } else showSection(next);
       const target = next === 'search' ? '#asset-search' : next === 'bookmarks' ? '#workspace-bookmark-name'
-        : next === 'share' ? '#workspace-share-link' : '[data-event-filter][aria-pressed="true"]';
+        : next === 'orders' ? '#workspace-tab-orders' : next === 'share' ? '#workspace-share-link' : '[data-event-filter][aria-pressed="true"]';
       const primary = $(target);
       (visible(primary) ? primary : $<HTMLButtonElement>(`#workspace-tab-${next}`)).focus({ preventScroll: true });
     },
@@ -688,6 +748,10 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       if (destroyed || !origin || origin.assetId !== assetId) return;
       const saved = origin;
       this.open(saved.section, opener); // Reconcile from current data before looking up the stable ID.
+      if (saved.section === 'orders') {
+        void orders.list('', saved.resultId);
+        return;
+      }
       const row = saved.section === 'search' ? searchRows.get(saved.resultId)?.node.querySelector<HTMLButtonElement>('button')
         : eventRows.get(saved.resultId)?.locate;
       if (visible(row)) {
@@ -725,4 +789,6 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       visibleEvents.clear();
     }
   };
+  disposers.push(watchOverdueIncidents(root,button=>workspace.open('incidents',button)));
+  return workspace;
 }

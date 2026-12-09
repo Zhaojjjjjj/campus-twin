@@ -61,6 +61,10 @@ export const FLOOR_PROGRAMS: Record<string, FloorProgram[]> = {
   ]
 };
 
+export function elevatorStops(b: BuildingCfg, coreX: number) {
+  return [b.d * 0.16, b.d * 0.16 + 2.7].map(z => ({x: coreX + 3.2 + 1.5, z}));
+}
+
 export function createInteriorPlan(b: BuildingCfg, floorIdx: number): InteriorPlan {
   const p = FLOOR_PROGRAMS[b.id]?.[floorIdx];
   if (!p) throw new Error(`Missing interior programme ${b.id}-${floorIdx + 1}`);

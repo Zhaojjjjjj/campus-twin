@@ -3,7 +3,7 @@ import { store } from './store';
 import type { CommandReceipt, CommandReturn, SourceCapabilities, SourceHealth, TwinCommand, TwinEvent, TwinSource } from './types';
 import type { CompiledAssetMapping } from './assetMapping';
 
-export interface RemoteSourceOptions { mapping?: CompiledAssetMapping }
+export interface RemoteSourceOptions { mapping?: CompiledAssetMapping; readOnlyReason?: string }
 const MAPPING_READ_ONLY = '资产映射为只读接入，设备操作已停用';
 import {
   boundedReason, DiagnosticReporter, MAX_PACKET_CHARS, validateAssetPatch, validateCommand,
@@ -21,7 +21,7 @@ abstract class RemoteSource implements TwinSource {
   constructor(readonly kind: 'ws' | 'rest' | 'unknown', options: RemoteSourceOptions = {}) {
     this.state = { kind, status: 'idle' };
     this.mapping = options.mapping;
-    this.capabilities = Object.freeze(this.mapping ? { readOnly: true, reason: MAPPING_READ_ONLY } : { readOnly: false });
+    this.capabilities = Object.freeze(this.mapping || options.readOnlyReason ? { readOnly: true, reason: options.readOnlyReason ?? MAPPING_READ_ONLY } : { readOnly: false });
   }
   get health(): SourceHealth { return { ...this.state }; }
   onEvent(cb: (event: TwinEvent) => void): () => void { this.events.add(cb); return () => { this.events.delete(cb); }; }

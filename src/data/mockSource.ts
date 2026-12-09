@@ -230,8 +230,15 @@ export class MockTwinSource implements TwinSource {
   private write(id: string, patch: Partial<AssetState>, context?: StateEventContext): void {
     if (!this.running) return;
     const generation = this.generation;
-    store.setState(id, { ...patch, ts: Math.floor(Date.now() / 1000) }, context);
+    store.setState(id, { ...patch, seq: (store.getState(id)?.seq ?? 0) + 1, ts: Math.floor(Date.now() / 1000) }, context);
     if (this.running && generation === this.generation) this.setHealth('connected', true);
+  }
+
+  toggleDemoSensor(): void {
+    const sensor = this.sensors.find(info => info.buildingId === 'A' && info.floorIdx === 2);
+    if (!sensor || !this.running) return;
+    const status = store.getState(sensor.id)?.status;
+    if (status === 'online' || status === 'offline') this.write(sensor.id, { status: status === 'online' ? 'offline' : 'online' });
   }
 
   private captureRestore(id: string, old?: StatusRestore): StatusRestore {

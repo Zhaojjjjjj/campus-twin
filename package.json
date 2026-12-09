@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "account": "node server/accounts.mjs",
+    "orders:backup:auto": "node server/scheduled-backup.mjs",
+    "orders:backup": "node server/backup.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "playwright test"

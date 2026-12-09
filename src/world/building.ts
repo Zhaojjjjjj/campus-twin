@@ -1,11 +1,12 @@
 /** 楼栋装配：建筑外观、楼层剖面、展开视图与电梯遥测动画。 */
 import * as THREE from 'three';
+import { createInteriorPlan, elevatorStops } from './interior-plan';
 import { buildFloor, type FloorBuild } from './floor';
 import { buildFacade } from './facade';
 import { MAT, boxGeo } from './props';
 import { makeLabel } from './labels';
 import { store } from '../data/store';
-import { floorLabel, type AssetState, type ElevatorTelemetry } from '../data/types';
+import { floorLabel, type AssetFreshness, type AssetState, type ElevatorTelemetry } from '../data/types';
 import type { BuildingCfg } from '../config/campus';
 
 export type BuildingMode = 'campus' | 'building' | 'floor';
@@ -13,32 +14,42 @@ export interface BuildingBuild {
   cfg: BuildingCfg;
   group: THREE.Group;
   floors: FloorBuild[];
+  loadFloor(index: number): FloorBuild;
   elevatorIds: string[];
   pickMeshes: THREE.Mesh[];
   applyState(id: string, s: AssetState): void;
+  applyFreshness(id: string, freshness: AssetFreshness): void;
+  setStatusLayer(enabled: boolean, exceptionsOnly: boolean): void;
   update(dt: number, t: number, env: { alarm: boolean; night: number }): void;
   setMode(mode: BuildingMode, activeFloor?: number): void;
   setExplodeTarget(k: number): void;
   setHighlighted(on: boolean): void;
 }
 
-export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
+export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => void): BuildingBuild {
   const group = new THREE.Group();
   group.name = `building-${cfg.id}`;
   group.position.set(cfg.x, 0, cfg.z);
   const facade = buildFacade(cfg);
   group.add(facade.group);
-  const floors: FloorBuild[] = [];
+  const floors: FloorBuild[] = new Array(cfg.floors);
+  let statusEnabled = false, exceptionsOnly = false;
   const floorLabels: THREE.Sprite[] = [];
   const elevatorIds: string[] = [];
+  function loadFloor(f: number) {
+    if (floors[f]) return floors[f];
+    const floor = buildFloor(cfg, f);
+    floor.group.name = 'floor-' + cfg.id + '-' + (f + 1);
+    floor.group.position.y = f * cfg.floorH;
+    floor.group.visible = false;
+    floor.setActive(false);
+    floors[f] = floor;
+    group.add(floor.group);
+    onLoad(floor);
+    floor.setStatusLayer(statusEnabled, exceptionsOnly);
+    return floor;
+  }
   for (let f = 0; f < cfg.floors; f++) {
-    const fb = buildFloor(cfg, f);
-    fb.group.name = `floor-${cfg.id}-${f + 1}`;
-    fb.group.position.y = f * cfg.floorH;
-    fb.group.visible = false;
-    fb.setActive(false);
-    floors.push(fb);
-    group.add(fb.group);
     const label = makeLabel(floorLabel(f), { height: 1.4 });
     label.position.set(cfg.w / 2 + 1.8, f * cfg.floorH + 1.2, 0);
     label.visible = false;
@@ -54,7 +65,7 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     left: THREE.Mesh;
     right: THREE.Mesh;
   }[] = [];
-  for (const [shaft, stop] of floors[0].shaftStops.entries()) {
+  for (const [shaft, stop] of elevatorStops(cfg,createInteriorPlan(cfg,0).coreX).entries()) {
     const id = `${cfg.id}-EL${shaft + 1}`;
     elevatorIds.push(id);
     store.register({
@@ -104,7 +115,10 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     if (key === visibilityKey) return;
     visibilityKey = key;
     facade.group.visible = mode !== 'floor' && !expanded;
+    if (expanded) for (let f = 0; f < cfg.floors; f++) loadFloor(f);
+    else if (mode === 'floor' && activeFloor >= 0) loadFloor(activeFloor);
     floors.forEach((floor, i) => {
+      floor.group.position.y = i * (cfg.floorH + explode * gap);
       const active = expanded || (mode === 'floor' && i === activeFloor);
       floor.group.visible = active;
       floor.setActive(active, active && !expanded);
@@ -118,6 +132,18 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     const asset = store.assets.get(id);
     if (!asset || asset.type === 'elevator') return;
     floors[asset.floorIdx]?.applyState(id, state);
+  }
+
+  function applyFreshness(id: string, freshness: AssetFreshness) {
+    const asset = store.assets.get(id);
+    if (!asset || asset.type === 'elevator') return;
+    floors[asset.floorIdx]?.applyFreshness(id, freshness);
+  }
+
+  function setStatusLayer(enabled: boolean, onlyExceptions: boolean) {
+    statusEnabled = enabled;
+    exceptionsOnly = onlyExceptions;
+    floors.forEach(floor => floor.setStatusLayer(enabled, onlyExceptions));
   }
 
   function update(dt: number, t: number, env: { alarm: boolean; night: number }) {
@@ -146,9 +172,9 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
       cab.object.visible = (mode === 'building' && explode > 0.01) ||
         (mode === 'floor' && Math.abs(floorFraction - activeFloor) < 0.65);
     }
-    for (const floor of floors) {
+    floors.forEach(floor => {
       if (floor.group.visible && floor.interior.visible) floor.update(dt, t, env);
-    }
+    });
   }
 
   function setMode(next: BuildingMode, floor?: number) {
@@ -163,8 +189,8 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
   }
 
   return {
-    cfg, group, floors, elevatorIds, pickMeshes: facade.pickMeshes,
-    applyState, update, setMode,
+    cfg, group, floors, loadFloor, elevatorIds, pickMeshes: facade.pickMeshes,
+    applyState, applyFreshness, setStatusLayer, update, setMode,
     setExplodeTarget(k) { explodeTarget = Math.max(0, Math.min(1, k)); },
     setHighlighted(on) { facade.setHighlighted(on); }
   };

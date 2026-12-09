@@ -57,6 +57,10 @@ button, input { font: inherit; }
 button { color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 button, input, output { font-variant-numeric: tabular-nums; }
 button { border: 0; }
+.no-webgl-mode #ui { pointer-events: auto; overflow: auto; }
+.no-webgl-home { max-width: 720px; margin: 8vh auto; padding: 24px; color: var(--text); }
+.no-webgl-home nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0; }
+.no-webgl-home button { min-height: 44px; padding: 8px 16px; background: var(--surface); color: var(--accent); border: 1px solid var(--line-strong); border-radius: 5px; cursor: pointer; }
 svg { display: block; flex-shrink: 0; }
 [hidden], #webgl-error[hidden] { display: none !important; }
 
@@ -376,6 +380,22 @@ svg { display: block; flex-shrink: 0; }
 .floor-buttons button:hover { background: var(--surface-hover); color: var(--accent); }
 .floor-buttons button:active { transform: translateY(1px); }
 .floor-buttons button.active { color: var(--surface); background: var(--accent); font-weight: 600; }
+.floor-status-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.floor-status-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.floor-status-actions .btn { min-height: 44px; padding: 7px 10px; font-size: 11px; white-space: nowrap; }
+.status-layer-button.on { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.status-layer-button.on:hover:not(:disabled) { background: oklch(0.35 0.055 163); }
+.status-exceptions-button.on { background: var(--warning-soft); border-color: var(--warning-line); color: var(--warning); }
+.floor-status-summary { flex: 1 1 260px; min-width: 0; }
+.floor-status-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+.status-total, .status-count { display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); font-size: 10px; line-height: 1.4; white-space: nowrap; }
+.status-total b, .status-count b { color: var(--text); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.status-count > i { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--line-strong); }
+.status-online > i { background: #2f8a62; }
+.status-offline > i { background: #687178; }
+.status-warning > i { background: #e0a12f; }
+.status-alarm > i { background: #d64c3c; }
+.status-stale > i { border: 2px solid #e1a52f; background: transparent; }
 
 /* Active backgrounds glide without moving buttons or their hit targets. */
 .floor-buttons, .view-switch { position: relative; isolation: isolate; }
@@ -467,6 +487,9 @@ svg { display: block; flex-shrink: 0; }
   .detail-open .floor-dock-head { margin-bottom: 0; }
   .detail-open .floor-caption, .detail-open .floor-dock-actions { display: none; }
   .detail-open .floor-buttons { padding: 0; }
+  .detail-open .floor-status-panel { margin-top: 4px; padding-top: 4px; }
+  .detail-open .floor-status-summary { display: none; }
+  .detail-open .floor-status-actions { width: 100%; justify-content: center; }
   .floor-dock { left: 16px; right: 16px; bottom: 128px; width: auto; max-width: none; }
   .explode-button { min-height: 40px; }
   .scene-time { left: 16px; right: 16px; width: auto; max-width: none; gap: 10px; }
@@ -598,6 +621,15 @@ svg { display: block; flex-shrink: 0; }
   .workbench[data-mode='floor'] .view-tools .tool-button span,
   .workbench[data-mode='floor'] .view-tools .tool-divider { display: none; }
   .workbench[data-mode='floor'] .floor-dock { left: 16px; right: auto; bottom: calc(var(--footer-h) + 62px); width: var(--floor-controls); max-width: none; }
+  .workbench[data-mode='floor'] .floor-status-panel { position: fixed; left: calc(16px + var(--floor-controls) + 8px); right: 16px; bottom: calc(var(--footer-h) + 62px); z-index: 25; flex-wrap: nowrap; gap: 8px; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow); }
+  .workbench[data-mode='floor'] .floor-status-actions { gap: 4px; }
+  .workbench[data-mode='floor'] .floor-status-actions .btn { padding-inline: 8px; }
+  .workbench[data-mode='floor'] .floor-status-summary { flex: 1 1 auto; }
+  .workbench[data-mode='floor'] .floor-status-counts { gap: 3px 7px; }
+  .workbench[data-mode='floor'].detail-open .floor-dock { display: contents; }
+  .workbench[data-mode='floor'].detail-open .floor-buttons { display: none; }
+  .workbench[data-mode='floor'].detail-open .floor-status-panel { left: auto; bottom: calc(var(--footer-h) + 4px); pointer-events: auto; }
+  .workbench[data-mode='floor'].detail-open .detail:not(.is-summary) { bottom: calc(var(--footer-h) + 68px); max-height: calc(100dvh - var(--header-h) - var(--footer-h) - 76px); }
   .workbench[data-mode='floor'] .scene-time { left: 16px; right: auto; bottom: calc(var(--footer-h) + 4px); width: var(--floor-controls); min-height: 54px; max-width: none; grid-template-columns: 48px minmax(44px, 1fr) auto; gap: 4px; padding: 4px 8px; }
   .workbench[data-mode='floor'] .scene-time .preset-button { min-width: 44px; }
   .workbench[data-mode='floor'] .scene-time .preset-button .ui-icon { display: none; }

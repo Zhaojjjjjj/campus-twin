@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BuildingCfg } from '../config/campus';
-import type { AssetInfo, AssetState } from '../data/types';
+import type { AssetFreshness, AssetInfo, AssetState } from '../data/types';
 import { MAT, GeoMerger, makeDoor, makeFireExtinguisher, makeHydrant, makeAlarmPoint, makeExitSign, makeCCTV, makeSensor, type PropHandle, type PropEnv } from './props';
 import { createInteriorPlan, type PlannedRoom } from './interior-plan';
 import { buildInteriorArchitecture } from './interior-architecture';
@@ -12,12 +12,20 @@ import { furnishingMaterial, monitorMaterial } from './interior-materials';
 import { buildContactShadows, buildInteriorServices } from './interior-details';
 
 export interface InstPick { mesh: THREE.Object3D; resolve: (i: number) => string }
+export interface FloorStatusSummary {
+  total: number;
+  counts: Record<AssetState['status'], number>;
+  stale: number;
+}
 export interface FloorBuild {
   group: THREE.Group; interior: THREE.Group;
   assets: { info: AssetInfo; handle?: PropHandle }[]; instPicks: InstPick[];
   shaftDoors: { setOpening(k: number): void; pickId: string; object: THREE.Group }[];
   shaftStops: { x: number; z: number }[];
   setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
+  applyFreshness(id: string, freshness: AssetFreshness): void;
+  setStatusLayer(enabled: boolean, exceptionsOnly: boolean): void;
+  statusSummary(): FloorStatusSummary;
   setRoomLabelsVisible(visible: boolean): void;
   setRoomFocus(id?: string): void;
   update(dt: number, time: number, env: PropEnv): void;
@@ -316,6 +324,89 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   }
   register('exitSign','EX-3',`${fid}F-电梯厅疏散指示`,makeExitSign(new THREE.Vector3(plan.coreX+1.5,ceilY-2.45,.3)),undefined,{电池续航:'90min（示例）'});
   register('cctv','CC-3',`${fid}F-电梯厅摄像头`,makeCCTV(new THREE.Vector3(plan.coreX+1.2,Math.max(0,ceilY-3.15),.6),0));
+
+  const pointsById = new Map<string, { x: number; z: number }>();
+  for (const desk of desks) pointsById.set(desk.id, desk);
+  for (const light of lightData) pointsById.set(light.id, light);
+  for (const detector of smokeData) pointsById.set(detector.id, detector);
+  const markerPoints = assets.map(({ info, handle }) => {
+    const point = pointsById.get(info.id) ?? handle?.object.position;
+    if (!point) throw new Error(`楼层资产缺少状态标记位置：${info.id}`);
+    return { id: info.id, x: point.x, z: point.z };
+  });
+  const statusIndex = new Map(markerPoints.map((point, index) => [point.id, index]));
+  const statusById = new Map(markerPoints.map(point => [point.id, { status: 'unknown' } as AssetState]));
+  const freshnessById = new Map(markerPoints.map(point => [point.id, { synced: false, stale: false } as AssetFreshness]));
+  const statusCounts: FloorStatusSummary['counts'] = { unknown: markerPoints.length, online: 0, offline: 0, warning: 0, alarm: 0 };
+  let staleCount = 0;
+  const statusGeometry = new THREE.CircleGeometry(.22, 12).rotateX(-Math.PI / 2);
+  const statusMesh = meshInstances(statusGeometry, new THREE.MeshBasicMaterial({
+    color: 0xffffff, side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false
+  }), markerPoints, TOP + .065);
+  statusMesh.name = 'floor-status-markers';
+  statusMesh.castShadow = false;
+  statusMesh.receiveShadow = false;
+  statusMesh.renderOrder = 4;
+  statusMesh.raycast = () => {};
+  statusMesh.userData.assetIds = markerPoints.map(point => point.id);
+  statusMesh.visible = false;
+  const freshnessGeometry = new THREE.TorusGeometry(.30, .035, 4, 16).rotateX(-Math.PI / 2);
+  const freshnessMesh = meshInstances(freshnessGeometry, new THREE.MeshBasicMaterial({
+    color: 0xe1a52f, side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false
+  }), markerPoints, TOP + .07);
+  freshnessMesh.name = 'floor-freshness-markers';
+  freshnessMesh.castShadow = false;
+  freshnessMesh.renderOrder = 5;
+  freshnessMesh.raycast = () => {};
+  freshnessMesh.userData.assetIds = markerPoints.map(point => point.id);
+  freshnessMesh.visible = false;
+  const markerColors: Record<AssetState['status'], number> = {
+    unknown: 0x7d8780, online: 0x2f8a62, offline: 0x687178, warning: 0xe0a12f, alarm: 0xd64c3c
+  };
+  let statusLayerEnabled = false, exceptionsOnly = false;
+  const abnormal = (status: AssetState['status']) => status === 'offline' || status === 'warning' || status === 'alarm';
+  const updateMarker = (id: string) => {
+    const index = statusIndex.get(id);
+    if (index === undefined) return;
+    const point = markerPoints[index];
+    const state = statusById.get(id)!;
+    const freshness = freshnessById.get(id)!;
+    const isStale = freshness.synced && freshness.stale;
+    const visible = statusLayerEnabled && (!exceptionsOnly || abnormal(state.status) || isStale);
+    dummy.position.set(point.x, TOP + .065, point.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(visible ? 1 : 0);
+    dummy.updateMatrix();
+    statusMesh.setMatrixAt(index, dummy.matrix);
+    statusMesh.setColorAt(index, color.setHex(markerColors[state.status]));
+    dummy.position.y = TOP + .07;
+    dummy.scale.setScalar(statusLayerEnabled && isStale ? 1 : 0);
+    dummy.updateMatrix();
+    freshnessMesh.setMatrixAt(index, dummy.matrix);
+    statusMesh.instanceMatrix.needsUpdate = true;
+    if (statusMesh.instanceColor) statusMesh.instanceColor.needsUpdate = true;
+    freshnessMesh.instanceMatrix.needsUpdate = true;
+  };
+  const refreshMarkers = () => markerPoints.forEach(({ id }) => updateMarker(id));
+  function applyStatusLayer(enabled: boolean, onlyExceptions: boolean) {
+    statusLayerEnabled = enabled;
+    exceptionsOnly = onlyExceptions;
+    statusMesh.visible = enabled;
+    freshnessMesh.visible = enabled;
+    refreshMarkers();
+  }
+  function applyFreshness(id: string, freshness: AssetFreshness) {
+    const previous = freshnessById.get(id);
+    if (!previous) return;
+    const wasStale = previous.synced && previous.stale;
+    const isStale = freshness.synced && freshness.stale;
+    if (wasStale !== isStale) staleCount += isStale ? 1 : -1;
+    freshnessById.set(id, { ...freshness });
+    updateMarker(id);
+  }
+  function statusSummary(): FloorStatusSummary {
+    return { total: markerPoints.length, counts: { ...statusCounts }, stale: staleCount };
+  }
   let active: boolean | undefined;
   let lighting = false;
   const lightOn = lightData.map(() => true);
@@ -376,6 +467,14 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     pools.forEach(light => { light.intensity = lighting ? 23 * ratio : 0; });
   };
   function applyState(id:string,state:AssetState){
+    const previous = statusById.get(id);
+    if (!previous) return;
+    if (previous.status !== state.status) {
+      statusCounts[previous.status]--;
+      statusCounts[state.status]++;
+    }
+    statusById.set(id, { ...state });
+    updateMarker(id);
     const handle=handles.get(id);if(handle){handle.applyState(state);return;}
     const li=lightById.get(id);
     if(li!==undefined){
@@ -402,5 +501,5 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     pools.forEach(light=>{light.visible=lighting;});
     updateLightPools();
   }
-  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setRoomFocus,applyState,update};
+  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setRoomFocus,applyState,applyFreshness,setStatusLayer:applyStatusLayer,statusSummary,update};
 }

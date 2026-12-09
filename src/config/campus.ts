@@ -84,7 +84,7 @@ export const CAMPUS: CampusCfg = {
 
 /** 实时数据接入配置：默认 mock；接真实数据时改为 ws/rest 并填地址 */
 export interface DataSrcCfg {
-  mode: 'mock' | 'ws' | 'rest';
+  mode: 'mock' | 'ws' | 'rest' | 'collector';
   wsUrl?: string;
   restUrl?: string;
   restPollMs?: number;

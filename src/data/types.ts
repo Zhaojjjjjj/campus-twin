@@ -52,6 +52,8 @@ export interface AssetState {
   metrics?: Record<string, number | string>;
   /** 状态更新时间（秒级时间戳） */
   ts?: number;
+  /** Monotonically increasing within this device and data source. */
+  seq?: number;
 }
 
 export interface ElevatorTelemetry {

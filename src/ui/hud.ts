@@ -1,6 +1,7 @@
 /** Architectural workbench: spatial navigation, projected labels, scene tools and device details. */
 import { CAMPUS } from '../config/campus';
 import { floorLabel, type SourceHealth } from '../data/types';
+import type { FloorStatusSummary } from '../world/floor';
 import type { SessionEvent } from '../data/events';
 import { escapeHtml, tooltipContent } from './html';
 import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
@@ -30,6 +31,7 @@ export interface HudCallbacks {
   /** Camera-distance multiplier: below 1 zooms in, above 1 zooms out. */
   onZoom?(factor: number): void;
   onWorkspace?(section: 'search' | 'bookmarks' | 'events'): void;
+  onStatusLayer?(enabled: boolean, exceptionsOnly: boolean): void;
   onLayout?(): void;
 }
 
@@ -61,6 +63,8 @@ export interface Hud {
   notice(text?: string): void;
   prepareWorkspace(): HTMLElement | undefined;
   setEventSummary(active: number, unread: number): void;
+  setStatusLayer(enabled: boolean, exceptionsOnly: boolean): void;
+  setFloorStatusSummary(summary: FloorStatusSummary): void;
 }
 
 type Mode = 'campus' | 'building' | 'floor';
@@ -149,6 +153,23 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     <section class="floor-dock" id="floor-dock" aria-label="楼层选择" hidden>
       <div class="floor-dock-head"><span class="floor-caption">${icon('layers')}<span id="floor-caption-text">选择楼层</span></span><div class="floor-dock-actions"><button type="button" id="btn-enter-interior" class="btn primary" aria-label="进入 1F 室内" hidden>进入室内</button><button type="button" id="btn-explode" class="btn explode-button" aria-pressed="false" hidden>${icon('layers')}<span>楼层展开</span></button></div></div>
       <div class="floor-buttons" id="floor-buttons"></div>
+      <div class="floor-status-panel" id="floor-status-panel" hidden>
+        <div class="floor-status-actions" role="group" aria-label="楼层设备状态图层">
+          <button type="button" class="btn status-layer-button" id="btn-status-layer" aria-pressed="false">状态图层</button>
+          <button type="button" class="btn status-exceptions-button" id="btn-status-exceptions" aria-pressed="false">仅看异常</button>
+        </div>
+        <div class="floor-status-summary" aria-label="当前楼层状态汇总">
+          <div class="floor-status-counts" aria-live="polite">
+            <span class="status-total">楼层设备 <b data-status-total>0</b></span>
+            <span class="status-count status-unknown" data-status-legend="unknown"><i aria-hidden="true"></i>待同步 <b data-status-count="unknown">0</b></span>
+            <span class="status-count status-online" data-status-legend="online"><i aria-hidden="true"></i>在线 <b data-status-count="online">0</b></span>
+            <span class="status-count status-offline" data-status-legend="offline"><i aria-hidden="true"></i>离线 <b data-status-count="offline">0</b></span>
+            <span class="status-count status-warning" data-status-legend="warning"><i aria-hidden="true"></i>预警 <b data-status-count="warning">0</b></span>
+            <span class="status-count status-alarm" data-status-legend="alarm"><i aria-hidden="true"></i>告警 <b data-status-count="alarm">0</b></span>
+            <span class="status-count status-stale" data-freshness-legend="stale"><i aria-hidden="true"></i>数据过期 <b data-freshness-count="stale">0</b></span>
+          </div>
+        </div>
+      </div>
     </section>
     <div class="time-ctl scene-time" aria-label="场景时间设置">
       <div class="time-readout"><label for="time-slider">场景时间</label><output id="time-val" for="time-slider">10:00</output><span id="hud-clock" class="sr-only">10:00</span></div>
@@ -179,6 +200,9 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const backdrop = $('nav-backdrop');
   const slider = $<HTMLInputElement>('time-slider');
   const explodeButton = $<HTMLButtonElement>('btn-explode');
+  const statusPanel = $('floor-status-panel');
+  const statusLayerButton = $<HTMLButtonElement>('btn-status-layer');
+  const statusExceptionsButton = $<HTMLButtonElement>('btn-status-exceptions');
   const enterInteriorButton = $<HTMLButtonElement>('btn-enter-interior');
   const roomView = $('room-view');
   const roomSelect = $<HTMLSelectElement>('room-select');
@@ -201,6 +225,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const viewIndicator = createSelectionIndicator(root.querySelector<HTMLElement>('.view-switch')!, 'button.active');
   const toolbarHints = installWarmTooltips(root.querySelector<HTMLElement>('.view-tools')!, $('tool-hint'));
   const media = window.matchMedia('(max-width: 820px)');
+  const compactFloorLandscape = window.matchMedia('(min-width: 480px) and (max-width: 820px) and (max-height: 460px)');
   const mapLabels = new Map<string, MapLabel>();
   let narrow = media.matches;
   let navOpen = false;
@@ -210,6 +235,9 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   let curFloor: number | undefined;
   let curRoom = '';
   let explodeOn = false;
+  let statusLayerEnabled = false;
+  let statusExceptionsOnly = false;
+  let statusSummarySnapshot = '';
   let bldItems: HudBldItem[] = [];
   let statsSnapshot: string | undefined;
   let selectedFloor: HTMLButtonElement | null = null;
@@ -382,6 +410,16 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     explodeButton.setAttribute('aria-pressed', String(on));
     explodeButton.title = on ? '收起展开的楼层' : '展开楼层，查看空间结构';
   };
+  const syncFloorStatusLayer = (enabled: boolean, exceptionsOnly: boolean): void => {
+    statusLayerEnabled = enabled;
+    statusExceptionsOnly = exceptionsOnly;
+    statusLayerButton.classList.toggle('on', enabled);
+    statusLayerButton.setAttribute('aria-pressed', String(enabled));
+    statusLayerButton.title = enabled ? '隐藏楼层设备状态标记' : '显示楼层设备状态标记';
+    statusExceptionsButton.classList.toggle('on', exceptionsOnly);
+    statusExceptionsButton.setAttribute('aria-pressed', String(exceptionsOnly));
+    statusExceptionsButton.title = exceptionsOnly ? '显示全部设备状态标记' : '仅显示异常与过期设备标记';
+  };
   const syncView = (view: 'perspective' | 'top'): void => {
     root.dataset.view = view;
     perspectiveButton.setAttribute('aria-pressed', String(view === 'perspective'));
@@ -411,6 +449,14 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   explodeButton.addEventListener('click', () => {
     syncExploded(!explodeOn);
     cb.onExplode();
+  });
+  statusLayerButton.addEventListener('click', () => {
+    syncFloorStatusLayer(!statusLayerEnabled, statusExceptionsOnly);
+    cb.onStatusLayer?.(statusLayerEnabled, statusExceptionsOnly);
+  });
+  statusExceptionsButton.addEventListener('click', () => {
+    syncFloorStatusLayer(statusLayerEnabled, !statusExceptionsOnly);
+    cb.onStatusLayer?.(statusLayerEnabled, statusExceptionsOnly);
   });
 
   const syncClock = (text: string, hour?: number): void => {
@@ -505,6 +551,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     if (focusedCrumb) crumb.querySelector<HTMLButtonElement>(`[data-l="${focusedCrumb}"]`)?.focus({ preventScroll: true });
 
     dock.hidden = curMode === 'campus' || !curBld || !floors;
+    statusPanel.hidden = curMode !== 'floor';
     if (!dock.hidden) {
       $('floor-caption-text').textContent = curMode === 'floor' && curFloor !== undefined ? `${floorLabel(curFloor)} · ${programme?.title ?? '楼层选择'}` : `选择楼层 · ${floors} 层`;
       if (dock.dataset.building !== curBld || floorButtons.querySelectorAll('button[data-f]').length !== floors) {
@@ -580,6 +627,19 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     setEventSummary(active, unread) {
       $('event-count').textContent = String(active);
       $('btn-events').setAttribute('aria-label', `会话事件，${active}项活动，${unread}项未读`);
+    },
+    setStatusLayer(enabled, exceptionsOnly) {
+      syncFloorStatusLayer(enabled, exceptionsOnly);
+    },
+    setFloorStatusSummary(summary) {
+      const snapshot = JSON.stringify(summary);
+      if (snapshot === statusSummarySnapshot) return;
+      statusSummarySnapshot = snapshot;
+      statusPanel.querySelector<HTMLElement>('[data-status-total]')!.textContent = String(summary.total);
+      for (const [status, count] of Object.entries(summary.counts)) {
+        statusPanel.querySelector<HTMLElement>(`[data-status-count="${status}"]`)!.textContent = String(count);
+      }
+      statusPanel.querySelector<HTMLElement>('[data-freshness-count="stale"]')!.textContent = String(summary.stale);
     },
     notice(text) {
       const notice = $('navigation-notice');
