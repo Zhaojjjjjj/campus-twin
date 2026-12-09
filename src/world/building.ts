@@ -16,7 +16,7 @@ export interface BuildingBuild {
   floors: FloorBuild[];
   loadFloor(index: number): FloorBuild;
   elevatorIds: string[];
-  pickMeshes: THREE.Mesh[];
+  pickMeshes: THREE.Object3D[];
   applyState(id: string, s: AssetState): void;
   applyFreshness(id: string, freshness: AssetFreshness): void;
   setStatusLayer(enabled: boolean, exceptionsOnly: boolean): void;
@@ -26,13 +26,19 @@ export interface BuildingBuild {
   setHighlighted(on: boolean): void;
 }
 
-export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => void): BuildingBuild {
+export function buildBuilding(
+  cfg: BuildingCfg,
+  onLoad: (floor: FloorBuild) => void,
+  onEvict?: (floor: FloorBuild) => void
+): BuildingBuild {
   const group = new THREE.Group();
   group.name = `building-${cfg.id}`;
   group.position.set(cfg.x, 0, cfg.z);
   const facade = buildFacade(cfg);
   group.add(facade.group);
   const floors: FloorBuild[] = new Array(cfg.floors);
+  const loadedOrder: number[] = [];
+  const floorCacheLimit = 2;
   let statusEnabled = false, exceptionsOnly = false;
   const floorLabels: THREE.Sprite[] = [];
   const elevatorIds: string[] = [];
@@ -44,10 +50,32 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
     floor.group.visible = false;
     floor.setActive(false);
     floors[f] = floor;
+    const prior = loadedOrder.indexOf(f);
+    if (prior >= 0) loadedOrder.splice(prior, 1);
+    loadedOrder.push(f);
     group.add(floor.group);
     onLoad(floor);
     floor.setStatusLayer(statusEnabled, exceptionsOnly);
+    trimFloorCache();
     return floor;
+  }
+  function trimFloorCache() {
+    if (mode === 'building' && explode > 0.01) return;
+    for (let index = 0; index < loadedOrder.length && loadedOrder.length > floorCacheLimit;) {
+      const candidate = loadedOrder[index];
+      if ((mode === 'floor' && candidate === activeFloor) || candidate === activeFloor) {
+        index++;
+        continue;
+      }
+      const evicted = floors[candidate];
+      if (evicted) {
+        onEvict?.(evicted);
+        group.remove(evicted.group);
+        evicted.dispose();
+        floors[candidate] = undefined as unknown as FloorBuild;
+      }
+      loadedOrder.splice(index, 1);
+    }
   }
   for (let f = 0; f < cfg.floors; f++) {
     const label = makeLabel(floorLabel(f), { height: 1.4 });
@@ -118,6 +146,7 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
     if (expanded) for (let f = 0; f < cfg.floors; f++) loadFloor(f);
     else if (mode === 'floor' && activeFloor >= 0) loadFloor(activeFloor);
     floors.forEach((floor, i) => {
+      if (!floor) return;
       floor.group.position.y = i * (cfg.floorH + explode * gap);
       const active = expanded || (mode === 'floor' && i === activeFloor);
       floor.group.visible = active;
@@ -125,6 +154,7 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
       floor.setRoomLabelsVisible(!expanded);
       floorLabels[i].visible = expanded;
     });
+    if (!expanded) trimFloorCache();
   }
   visibility();
 
@@ -143,7 +173,7 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
   function setStatusLayer(enabled: boolean, onlyExceptions: boolean) {
     statusEnabled = enabled;
     exceptionsOnly = onlyExceptions;
-    floors.forEach(floor => floor.setStatusLayer(enabled, onlyExceptions));
+    floors.forEach(floor => floor?.setStatusLayer(enabled, onlyExceptions));
   }
 
   function update(dt: number, t: number, env: { alarm: boolean; night: number }) {
@@ -152,6 +182,7 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
       explode += (explodeTarget - explode) * (1 - Math.exp(-dt * 5));
       if (Math.abs(explode - explodeTarget) < 0.001) explode = explodeTarget;
       floors.forEach((floor, i) => {
+        if (!floor) return;
         floor.group.position.y = i * (cfg.floorH + explode * gap);
         floorLabels[i].position.y = floor.group.position.y + 1.2;
       });
@@ -165,6 +196,7 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
       cab.left.position.x = -0.4 - cab.opening * 0.78;
       cab.right.position.x = 0.4 + cab.opening * 0.78;
       floors.forEach((floor, i) => {
+        if (!floor) return;
         for (const door of floor.shaftDoors) {
           if (door.pickId === cab.id) door.setOpening(cab.tel.floor === i + 1 ? cab.opening : 0);
         }
@@ -173,6 +205,7 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
         (mode === 'floor' && Math.abs(floorFraction - activeFloor) < 0.65);
     }
     floors.forEach(floor => {
+      if (!floor) return;
       if (floor.group.visible && floor.interior.visible) floor.update(dt, t, env);
     });
   }
@@ -183,9 +216,10 @@ export function buildBuilding(cfg: BuildingCfg, onLoad: (floor: FloorBuild) => v
     if (next !== 'building') {
       explode = 0;
       explodeTarget = 0;
-      floors.forEach((f, i) => { f.group.position.y = i * cfg.floorH; });
+      floors.forEach((floor, i) => { if (floor) floor.group.position.y = i * cfg.floorH; });
     }
     visibility();
+    trimFloorCache();
   }
 
   return {

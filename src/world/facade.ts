@@ -2,11 +2,12 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { BuildingCfg } from '../config/campus';
+import { importedGeometry } from './importedGeometry';
 import { Rng, hashSeed } from '../core/rng';
 
 export interface FacadeBuild {
   group: THREE.Group;
-  pickMeshes: THREE.Mesh[];
+  pickMeshes: THREE.Object3D[];
   setNight(night: number): void;
   setHighlighted(on: boolean): void;
 }
@@ -18,6 +19,18 @@ export function buildFacade(cfg: BuildingCfg): FacadeBuild {
   const group = new THREE.Group();
   group.name = `facade-${cfg.id}`;
   group.userData.pick = { kind: 'building', id: cfg.id };
+  const exterior = cfg.imports?.find(model => model.floor === null);
+  if (exterior) {
+    const actual = importedGeometry(exterior, cfg.id);
+    // Prevent a flat CAD site plan from coinciding with the campus paving.
+    actual.position.y = 0.12;
+    group.add(actual);
+    const outline = new THREE.BoxHelper(actual, 0x40816c);
+    outline.visible = false;
+    group.add(outline);
+    return { group, pickMeshes: actual.children, setNight(n) { group.userData.night = n; },
+      setHighlighted(on) { outline.visible = on; } };
+  }
   const rng = new Rng(hashSeed(cfg.id, 'architecture'));
   const height = cfg.floors * cfg.floorH;
   const stone = material(cfg.kind === 'datacenter' ? 0xcdd4d0 : 0xe8e5d9);

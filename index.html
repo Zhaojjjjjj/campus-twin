@@ -9,6 +9,14 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
+    <div id="boot-status" role="status" aria-live="polite">
+      <div class="boot-mark" aria-hidden="true">智</div>
+      <div class="boot-copy">
+        <strong>智谷科创园</strong>
+        <span>正在装配园区空间与设备索引</span>
+      </div>
+      <div class="boot-progress" aria-hidden="true"><i></i></div>
+    </div>
     <div id="app">
       <main id="viewport" aria-label="园区三维空间">
         <canvas id="scene" aria-label="可旋转、缩放与选择设备的园区三维模型"></canvas>

@@ -16,6 +16,7 @@ import { createInteriorPlan } from '../world/interior-plan';
 
 export function mountNoWebGL() {
   const root = document.getElementById('ui')!;
+  document.getElementById('boot-status')?.remove();
   document.getElementById('webgl-error')!.hidden = true;
   document.getElementById('viewport')!.hidden = true;
   document.body.classList.add('no-webgl-mode');

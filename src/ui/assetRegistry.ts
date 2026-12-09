@@ -1,7 +1,9 @@
+import { openIfcBindings } from './ifcBindings';
 import { escapeHtml as h } from './html';
 import type { AssetInfo } from '../data/types';
 import { formatLocation, operationsRequest, showOperationError, type AssetLocation } from './operations';
 interface PhysicalAsset extends AssetLocation {
+  ifcGlobalId?: string;
   id: string;
   name: string;
   source: string;
@@ -19,7 +21,10 @@ export function mountAssetRegistry(
   pane: HTMLElement,
   models: ReadonlyMap<string, AssetInfo>,
   locate: (id: string) => void,
-  login: () => void
+  login: () => void,
+  locateIfc?: (building: string, guid: string) => void,
+  requestedIfc?: {building: string; globalId: string},
+  openedIfc?: () => void
 ) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -30,7 +35,7 @@ export function mountAssetRegistry(
     listVersion = 0,
     page = 1;
   pane.innerHTML =
-    '<div class="order-head"><h3>实物资产台账</h3><button class="workspace-button" data-add hidden>登记资产</button></div><label class="workspace-field">搜索实物资产<input type="search" placeholder="编号、名称、外部设备或位置"></label><div class="workspace-filter-grid"><label class="workspace-field">楼栋<input data-building placeholder="全部楼栋"></label><label class="workspace-field">楼层<input data-floor type="number" min="1" max="1000" placeholder="全部楼层"></label><label class="workspace-field">模型绑定<select data-binding><option value="">全部</option><option value="unbound">未绑定模型</option><option value="bound">已绑定模型</option></select></label></div><p role="status"></p><ul class="workspace-list"></ul><div><button class="workspace-button" data-prev>上一页</button> <button class="workspace-button" data-next>下一页</button></div><section data-detail></section>';
+    '<div class="order-head"><h3>实物资产台账</h3><button class="workspace-button" data-add hidden>登记资产</button><button class="workspace-button" data-ifc hidden>批量绑定 IFC 构件</button><a class="workspace-button" data-space href="./space-admin.html" hidden>园区空间管理</a></div><label class="workspace-field">搜索实物资产<input type="search" placeholder="编号、名称、外部设备或位置"></label><div class="workspace-filter-grid"><label class="workspace-field">楼栋<input data-building placeholder="全部楼栋"></label><label class="workspace-field">楼层<input data-floor type="number" min="1" max="1000" placeholder="全部楼层"></label><label class="workspace-field">模型绑定<select data-binding><option value="">全部</option><option value="unbound">未绑定模型</option><option value="bound">已绑定模型</option></select></label></div><p role="status"></p><ul class="workspace-list"></ul><div><button class="workspace-button" data-prev>上一页</button> <button class="workspace-button" data-next>下一页</button></div><section data-detail></section>';
   const detail = pane.querySelector<HTMLElement>('[data-detail]')!;
   const list = pane.querySelector('ul')!;
   const status = pane.querySelector<HTMLElement>('[role=status]')!;
@@ -70,6 +75,8 @@ export function mountAssetRegistry(
       rows = result.assets;
       admin = result.role === 'admin';
       pane.querySelector<HTMLButtonElement>('[data-add]')!.hidden = !admin;
+      pane.querySelector<HTMLElement>('[data-space]')!.hidden = !admin;
+      pane.querySelector<HTMLElement>('[data-ifc]')!.hidden = !admin;
       render(result.total);
     } catch (error) {
       if (!signal.aborted && token === listVersion) {
@@ -80,6 +87,8 @@ export function mountAssetRegistry(
         if ((error as { status?: number }).status === 401) {
           ++version;
           admin = false;
+          pane.querySelector<HTMLElement>('[data-ifc]')!.hidden = true;
+          pane.querySelector<HTMLElement>('[data-space]')!.hidden = true;
           selected = undefined;
           pane.querySelector<HTMLButtonElement>('[data-add]')!.hidden = true;
           detail.replaceChildren();
@@ -92,6 +101,7 @@ export function mountAssetRegistry(
     const seq = ++version;
     selected = asset;
     detail.innerHTML = `<h3>${h(asset.name)}</h3><p>${h(asset.id)} · ${h(formatLocation(asset) || '位置待登记')}</p><p>采集绑定　${h([asset.source, asset.externalId].filter(Boolean).join(' / ') || '待绑定')}</p>
+      ${asset.ifcGlobalId ? '<p>IFC 构件 · ' + h(asset.ifcGlobalId) + '</p>' + (locateIfc ? '<button class="workspace-button" data-ifc-locate>定位 IFC 构件</button>' : '') + (admin ? '<button class="workspace-button" data-unbind>解除 IFC 绑定</button>' : '') : ''}
       ${admin ? '<button class="workspace-button" data-edit>调整资产或位置</button>' : ''}
       ${asset.modelId && models.has(asset.modelId) ? '<button class="workspace-button" data-locate>定位当前模型</button>' : ''}<h4>位置与映射历史</h4><ol></ol>`;
     try {
@@ -103,12 +113,21 @@ export function mountAssetRegistry(
       detail.querySelector('ol')!.innerHTML = result.history
         .map(
           (r) =>
-            `<li><time>${h(new Date(r.changedAt).toLocaleString())}</time> · ${h(r.changedBy)}<p>${h(formatLocation(r.snapshot))} · ${h([r.snapshot.source, r.snapshot.externalId].filter(Boolean).join(' / '))}</p><p>${h(r.reason)}</p></li>`
+            `<li><time>${h(new Date(r.changedAt).toLocaleString())}</time> · ${h(r.changedBy)}<p>${h(formatLocation(r.snapshot))} · ${h([r.snapshot.source, r.snapshot.externalId].filter(Boolean).join(' / '))}</p><p>${h(r.reason)} ${h(r.snapshot.ifcGlobalId)}</p></li>`
         )
         .join('');
     } catch (error) {
       if (seq === version && !signal.aborted) showOperationError(detail, error, login);
     }
+  }
+  async function unbind(asset: PhysicalAsset) {
+    const token = ++version;
+    try {
+      const result = await operationsRequest<{asset:PhysicalAsset}>('assets/' + encodeURIComponent(asset.id), signal, 'PATCH',
+        { ifcGlobalId:'', revision:asset.revision, reason:'解除 IFC 构件绑定' });
+      await load();
+      if (!signal.aborted && token === version) void show(result.asset);
+    } catch (error) { if (!signal.aborted && token === version) showOperationError(detail, error, login); }
   }
   function form(asset?: PhysicalAsset) {
     ++version;
@@ -203,12 +222,30 @@ export function mountAssetRegistry(
       } else if (button.dataset.id) {
         const asset = rows.find((r) => r.id === button.dataset.id);
         if (asset) void show(asset);
-      } else if (button.hasAttribute('data-add')) form();
+      } else if (button.hasAttribute('data-ifc') && admin) {
+        ++version;
+        selected = undefined;
+        openIfcBindings(detail, signal, pane.querySelector<HTMLInputElement>('[data-building]')!.value, load, login);
+      } else if (button.hasAttribute('data-ifc-locate') && selected?.ifcGlobalId)
+        locateIfc?.(selected.buildingId, selected.ifcGlobalId);
+      else if (button.hasAttribute('data-unbind') && selected) void unbind(selected);
+      else if (button.hasAttribute('data-add')) form();
       else if (button.hasAttribute('data-edit') && selected) form(selected);
       else if (button.hasAttribute('data-locate') && selected) locate(selected.modelId);
     },
     { signal }
   );
   void load();
+  if (requestedIfc) {
+    const captured = version;
+    const params = new URLSearchParams({ page:'1', building:requestedIfc.building, ifcGlobalId:requestedIfc.globalId });
+    operationsRequest<{assets:PhysicalAsset[]}>('assets?' + params, signal).then(result => {
+      if (signal.aborted || captured !== version) return;
+      openedIfc?.();
+      if (result.assets[0]) void show(result.assets[0]);
+      else detail.textContent = '当前 IFC 构件尚未绑定实物资产 · ' + requestedIfc.globalId;
+      detail.scrollIntoView({block:'nearest'});
+    }).catch(error => { if (!signal.aborted && captured === version) showOperationError(detail, error, login); });
+  }
   return () => controller.abort();
 }

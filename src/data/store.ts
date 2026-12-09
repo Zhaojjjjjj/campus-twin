@@ -24,6 +24,7 @@ class TwinStore {
   alarmActive = false;
   drillActive = false;
   sourceAlarmActive = false;
+  private dataRevision = 0;
 
   private src: TwinSource | null = null;
   private sourceGeneration = 0;
@@ -132,6 +133,7 @@ class TwinStore {
 
   register(info: AssetInfo, initial?: AssetState): void {
     this.assets.set(info.id, info);
+    this.dataRevision++;
     // Registration is not evidence that a device is online or has sent telemetry.
     if (initial) this.setState(info.id, initial);
   }
@@ -154,6 +156,7 @@ class TwinStore {
     if (isLate(previousState, checked.value)) return false;
     const next: AssetState = { ...(previousState ?? { status: 'unknown' }), ...checked.value };
     this.states.set(id, next);
+    this.dataRevision++;
     // Commit before callbacks so a reentrant explicit status write supersedes this one.
     if (checked.value.status !== undefined) this.statusRevisions.set(id, this.getStatusRevision(id) + 1);
     const generation = this.sourceGeneration;
@@ -316,6 +319,22 @@ class TwinStore {
       if (st && (st.status === 'warning' || st.status === 'alarm')) warning++;
     }
     return { total, warning };
+  }
+
+  get revision(): number { return this.dataRevision; }
+
+  countTypes(types: Iterable<string>): Map<string, { total: number; warning: number }> {
+    const wanted = new Set(types);
+    const result = new Map<string, { total: number; warning: number }>();
+    for (const type of wanted) result.set(type, { total: 0, warning: 0 });
+    for (const [id, info] of this.assets) {
+      const count = result.get(info.type);
+      if (!count) continue;
+      count.total++;
+      const status = this.states.get(id)?.status;
+      if (status === 'warning' || status === 'alarm') count.warning++;
+    }
+    return result;
   }
 }
 

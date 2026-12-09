@@ -17,7 +17,7 @@ function inspect(db, registry, columns) {
   if (columns.length !== 4 || columns.some(value => !value || value.length > 200))
     return { ...row, issue: '请填写四列完整编号' };
   const asset = registry.get(id);
-  const point = modelPoint(modelId);
+  const point = modelPoint(modelId,db);
   if (!point) return { ...row, issue: '模型点位不存在' };
   const external = registry.findByExternalId(externalId, source);
   if (external && external.id !== id) return { ...row, issue: '外部编号已绑定其他实物' };

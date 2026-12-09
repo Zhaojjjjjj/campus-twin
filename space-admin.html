@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="./favicon.svg" />
+    <title>园区空间管理 · 智谷科创园</title>
+  </head>
+  <body>
+    <header>
+      <a href="./">← 返回园区</a>
+      <h1>园区空间管理</h1>
+    </header>
+    <main>
+      <section id="access" aria-live="polite"></section>
+      <div id="editor" hidden>
+        <div class="toolbar">
+          <label>楼栋或草稿<select id="building"></select></label><button id="copy">复制为新楼栋</button
+          ><button id="new">新建办公楼</button>
+        </div>
+        <div class="layout">
+          <section class="sheet">
+            <h2>总平面</h2>
+            <p>点击平面设置楼栋中心，或输入米制坐标。</p>
+            <svg id="map" viewBox="-120 -90 240 180" role="img" aria-label="园区楼栋位置"></svg>
+            <section id="model-import" aria-labelledby="model-import-title">
+              <h2 id="model-import-title">CAD / BIM 模型导入</h2>
+              <p>DXF 图纸或 IFC 模型按实际尺寸居中、底部对齐。选择同一目标的新文件会替换当前模型。</p>
+              <div class="fields">
+                <label>导入位置<select data-target><option value="building">整栋外观</option><option value="floor">所选楼层参考层</option></select></label>
+                <label>无单位 DXF 按<select data-unit><option value="1">米</option><option value="0.001">毫米</option><option value="0.01">厘米</option><option value="0.3048">英尺</option></select></label>
+              </div>
+              <label>选择模型文件（最多 12 MiB）<input type="file" accept=".dxf,.ifc" /></label>
+              <p role="status"></p><div data-imports></div>
+            </section>
+            <h2>三维预览</h2>
+            <div class="actions">
+              <button id="outside">查看外观</button><button id="inside">查看当前楼层</button>
+            </div>
+            <p id="preview-caption"></p>
+            <canvas hidden id="preview" aria-label="楼栋三维预览"></canvas>
+          </section>
+          <section class="sheet">
+            <h2>楼栋参数</h2>
+            <form id="params"><div class="fields"></div></form>
+            <h2>楼层与房间</h2>
+            <div class="fields">
+              <label>编辑楼层<select id="floor"></select></label
+              ><label>套用楼层模板<select id="template"></select></label>
+            </div>
+            <div class="actions">
+              <button id="apply">替换本层方案</button><button id="repeat">复制本层到所有上层</button>
+            </div>
+            <label>楼层用途<input id="title" maxlength="80" /></label>
+            <div id="rooms"></div>
+          </section>
+        </div>
+        <section class="sheet release">
+          <h2>发布核对</h2>
+          <div id="impact"></div>
+          <div class="actions">
+            <button id="save">保存草稿并检查影响</button
+            ><button id="publish" class="primary" disabled>确认发布</button>
+          </div>
+          <p id="message" role="status"></p>
+        </section>
+        <details class="sheet">
+          <summary>已发布版本</summary>
+          <ul id="history"></ul>
+        </details>
+      </div>
+    </main>
+    <script type="module" src="./src/space/admin.ts"></script>
+  </body>
+</html>

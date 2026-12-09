@@ -208,3 +208,8 @@
   z-index: 36; pointer-events: auto; min-height: 44px; padding: 8px 12px;
   background: var(--warning-soft); color: var(--warning); border: 1px solid var(--warning-line); border-radius: var(--radius-sm);
 }
+
+#workspace-pane-assets .order-head { flex-wrap: wrap; }
+#workspace-dialog .ifc-bindings fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+#workspace-dialog .ifc-bindings .order-row { overflow-wrap: anywhere; }
+#workspace-dialog .ifc-bindings [data-options] { display: grid; gap: 4px; }

@@ -32,6 +32,7 @@ export interface WorkspaceOptions {
   events: SessionEvents;
   getView(): SpatialViewV1;
   locateAsset(id: string): void;
+  locateIfc?(building: string, globalId: string): void;
   applyView(view: SpatialViewV1): void;
   /** Close mobile navigation/tooltips and return a visible focus-restoration target. */
   beforeOpen(): HTMLElement | undefined;
@@ -42,7 +43,7 @@ type ResultSection = 'search' | 'events' | 'orders' | 'incidents' | 'inspections
 interface ResultOrigin { section: ResultSection; resultId: string; assetId: string; scrollTop: number; incidentView?:IncidentView }
 
 export interface Workspace {
-  open(section: WorkspaceSection, opener?: HTMLElement): void;
+  open(section: WorkspaceSection, opener?: HTMLElement, component?: {building:string; globalId:string}): void;
   openTrend(assetId:string, opener?:HTMLElement):void;
   getReturnSection(assetId: string): ResultSection | undefined;
   returnToResults(assetId: string, opener?: HTMLElement): void;
@@ -99,6 +100,7 @@ function reconcile(list: HTMLElement, rows: readonly HTMLElement[]): void {
 export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): Workspace {
   const acceptanceDraft: AcceptanceDraft = {text:'', inspected:new Set()};
   let trendId = '';
+  let requestedIfc: {building:string; globalId:string} | undefined;
   let inspectionSelection:InspectionSelection | undefined;
   const incidentView:IncidentView = {offset:0, filter:'all', id:''};
   let orders: ReturnType<typeof createOrderPane>;
@@ -535,7 +537,9 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     else if (pane === 'events') renderEvents();
     else if (pane === 'assets') {
       stopOperations?.();
-      stopOperations=mountAssetRegistry($('#workspace-pane-assets'),options.assets,id=>navigate(()=>options.locateAsset(id)),()=>loginFor('assets'));
+      stopOperations = mountAssetRegistry($('#workspace-pane-assets'), options.assets, id => navigate(() => options.locateAsset(id)),
+        () => loginFor('assets'), options.locateIfc ? (building, guid) => navigate(() => options.locateIfc!(building, guid), false) : undefined,
+        requestedIfc, () => { requestedIfc = undefined; });
     } else if (pane === 'acceptance') {
       stopOperations?.();
       stopOperations = mountAcceptance($('#workspace-pane-acceptance'), acceptanceDraft, () => loginFor(pane),
@@ -778,7 +782,8 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
   };
 
   const workspace: Workspace = {
-    open(next, opener) {
+    open(next, opener, component) {
+      requestedIfc = component;
       if (destroyed) return;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
       const coordinated = options.beforeOpen();

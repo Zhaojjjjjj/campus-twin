@@ -8,10 +8,22 @@ export function createAssetRegistry(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS physical_assets(id TEXT PRIMARY KEY, source TEXT NOT NULL, externalId TEXT NOT NULL, data TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS asset_binding ON physical_assets(source,externalId) WHERE externalId<>'';
     CREATE UNIQUE INDEX IF NOT EXISTS asset_model_binding ON physical_assets(json_extract(data,'$.modelId')) WHERE json_extract(data,'$.modelId')<>'';
+    CREATE UNIQUE INDEX IF NOT EXISTS asset_ifc_binding ON physical_assets(json_extract(data,'$.buildingId'),json_extract(data,'$.ifcGlobalId')) WHERE json_extract(data,'$.ifcGlobalId')<>'';
     CREATE TABLE IF NOT EXISTS asset_changes(seq INTEGER PRIMARY KEY,assetId TEXT NOT NULL,changedAt TEXT NOT NULL,changedBy TEXT NOT NULL,reason TEXT NOT NULL,snapshot TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS asset_history_lookup ON asset_changes(assetId,seq)`);
   const parse = (row) => (row ? JSON.parse(row.data) : null);
   const get = (id) => parse(db.prepare('SELECT data FROM physical_assets WHERE id=?').get(id));
+  function persist(asset, previousRevision, actor, reason) {
+    asset.updatedAt = new Date().toISOString();
+    asset.revision = previousRevision + 1;
+    const data = JSON.stringify(asset);
+    db.prepare(
+      'INSERT INTO physical_assets VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,externalId=excluded.externalId,data=excluded.data'
+    ).run(asset.id, asset.source, asset.externalId, data);
+    db.prepare(
+      'INSERT INTO asset_changes(assetId,changedAt,changedBy,reason,snapshot) VALUES(?,?,?,?,?)'
+    ).run(asset.id, asset.updatedAt, actor, reason, data);
+  }
   function save(id, input, actor) {
     const creating = !id;
     if (creating) id = input.id ?? randomUUID();
@@ -48,19 +60,17 @@ export function createAssetRegistry(db) {
         bad(400, '请填写名称，并成对填写来源和外部编号');
       const reason = input.reason ?? '';
       if (typeof reason !== 'string' || reason.length > 500) bad(400, '变更说明无效');
-      if (previous && attributes.every((k) => asset[k] === previous[k])) {
+      if (input.ifcGlobalId !== undefined && input.ifcGlobalId !== '' && input.ifcGlobalId !== previous?.ifcGlobalId)
+        bad(400, '请通过 IFC 构件绑定选择目标');
+      if (previous?.ifcGlobalId && input.ifcGlobalId !== '') {
+        if (asset.buildingId !== previous.buildingId) bad(409, '请先解除 IFC 绑定再变更楼栋');
+        asset.ifcGlobalId = previous.ifcGlobalId;
+      }
+      if (previous && asset.ifcGlobalId === previous.ifcGlobalId && attributes.every((k) => asset[k] === previous[k])) {
         db.exec('COMMIT');
         return previous;
       }
-      asset.updatedAt = new Date().toISOString();
-      asset.revision = (previous?.revision ?? 0) + 1;
-      const data = JSON.stringify(asset);
-      db.prepare(
-        'INSERT INTO physical_assets VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,externalId=excluded.externalId,data=excluded.data'
-      ).run(id, asset.source, asset.externalId, data);
-      db.prepare(
-        'INSERT INTO asset_changes(assetId,changedAt,changedBy,reason,snapshot) VALUES(?,?,?,?,?)'
-      ).run(id, asset.updatedAt, actor, reason, data);
+      persist(asset, previous?.revision ?? 0, actor, reason);
       db.exec('COMMIT');
       return asset;
     } catch (error) {
@@ -73,6 +83,9 @@ export function createAssetRegistry(db) {
     get,
     create: (input, actor) => save(null, input, actor),
     update: save,
+    // The batch service holds one write transaction for every row and its audit entry.
+    bindIfc: (asset, buildingId, ifcGlobalId, actor) =>
+      persist({ ...asset, buildingId, ifcGlobalId }, asset.revision, actor, '绑定 IFC 构件'),
     list: () => db.prepare('SELECT data FROM physical_assets ORDER BY id').all().map(parse),
     findByExternalId: (externalId, source) =>
       parse(
@@ -110,6 +123,10 @@ function assetPage(db, params) {
   if (params.get('building')) {
     clauses.push("json_extract(data,'$.buildingId')=?");
     args.push(params.get('building'));
+  }
+  if (params.has('ifcGlobalId')) {
+    clauses.push("json_extract(data,'$.ifcGlobalId')=?");
+    args.push(params.get('ifcGlobalId'));
   }
   if (binding)
     clauses.push("coalesce(json_extract(data,'$.modelId'),'')" + (binding === 'bound' ? "!=''" : "=''"));

@@ -1,9 +1,6 @@
 import baseCampus from '../../shared/campus.json';
 import type { FloorProgram } from '../world/interior-plan';
-/**
- * 园区配置：一比一的米制尺寸都在这里。
- * 接入真实园区时，把该文件替换为 CAD/BIM 导出的 JSON 即可（结构不变）。
- */
+/** 初始园区与已发布楼栋共享的米制参数。每层可使用独立的室内方案。 */
 export interface BuildingCfg {
   id: string;
   name: string;
@@ -18,6 +15,7 @@ export interface BuildingCfg {
   /** 层高（米） */
   floorH: number;
   programs?: FloorProgram[];
+  imports?: import('../../shared/space-model.mjs').ImportedModel[];
   aliases?: Record<string,string>;
   kind: 'office' | 'datacenter' | 'lab' | 'hall';
 }

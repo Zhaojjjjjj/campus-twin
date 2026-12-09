@@ -14,7 +14,9 @@ import { getModelAssets } from './data/modelCatalog';
 import { createInteriorPlan } from './world/interior-plan';
 import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth } from './data/types';
 import { createHud, type HudSceneLayout } from './ui/hud';
-import { createWorkspace } from './ui/workspace';
+import { componentBounds } from './world/importedGeometry';
+import { buildingComponents } from '../shared/space-model.mjs';
+import type { Workspace } from './ui/workspace';
 import { ViewBookmarks } from './data/bookmarks';
 import { renderDetail, type DetailButton } from './ui/detail';
 import type { InteriorPlan, PlannedRoom } from './world/interior-plan';
@@ -42,6 +44,10 @@ const buildings = CAMPUS.buildings.map(cfg => buildBuilding(cfg, floor => {
     floor.applyFreshness(id, store.getFreshness(id));
   }
   for (const pick of floor.instPicks) pick.mesh.userData.pick = { kind:'asset', id:'', resolve:pick.resolve };
+}, floor => {
+  for (const asset of floor.assets) {
+    if (asset.handle && handles.get(asset.info.id) === asset.handle) handles.delete(asset.info.id);
+  }
 }));
 const buildingById = new Map(buildings.map(building => [building.cfg.id, building]));
 for (const building of buildings) engine.scene.add(building.group);
@@ -64,11 +70,13 @@ let currentRoom = '';
 let detailReturnRoom = '';
 let exploded = false;
 let selectedId: string | null = null;
+let focusedIfc = false;
 let locatedSelection = false;
 let unsubscribeDetail: (() => void) | null = null;
 let refreshDetail: (() => void) | null = null;
 let hoverBuildingId: string | null = null;
 let lastBuildingNavigation = -Infinity;
+let floorNavigationToken = 0;
 let timeMinutes = 600;
 let appliedHash = '';
 let automaticFraming = true;
@@ -147,6 +155,7 @@ const hud = createHud(document.getElementById('ui') as HTMLElement, {
     engine.flyTo(target.clone().add(offset.normalize().multiplyScalar(distance)), target, 0.35);
   }
 });
+document.getElementById('boot-status')?.remove();
 hud.setBuildings(CAMPUS.buildings.map(b => ({ id: b.id, name: b.name, desc: b.desc, floors: b.floors })));
 hud.setContext('campus');
 hud.setView('perspective');
@@ -159,27 +168,81 @@ store.onFreshness((id, freshness) => {
   building?.applyFreshness(id, freshness);
   if (mode === 'floor' && currentBuilding === building && currentFloor === info.floorIdx) refreshFloorStatusSummary();
 });
-const workspace = createWorkspace(document.getElementById('ui') as HTMLElement, {
-  buildings: CAMPUS.buildings,
-  assets: store.assets,
-  getState: id => store.getState(id),
-  getFreshness: id => store.getFreshness(id),
-  getHealth: () => store.sourceHealth,
-  onState: cb => store.onAny(() => cb()),
-  onFreshness: cb => store.onFreshness(cb),
-  onHealth: cb => store.onHealth(cb),
-  mapping: DATA_SOURCE.assetMapping,
-  simulateSensor() {
-    if (source instanceof MockTwinSource && store.sourceHealth.kind === 'mock') source.toggleDemoSensor();
+let workspaceInstance: Workspace | undefined;
+let workspaceLoading: Promise<Workspace> | undefined;
+function loadWorkspace(): Promise<Workspace> {
+  if (workspaceInstance) return Promise.resolve(workspaceInstance);
+  workspaceLoading ??= import('./ui/workspace').then(({ createWorkspace }) => {
+    workspaceInstance = createWorkspace(document.getElementById('ui') as HTMLElement, {
+      buildings: CAMPUS.buildings,
+      assets: store.assets,
+      getState: id => store.getState(id),
+      getFreshness: id => store.getFreshness(id),
+      getHealth: () => store.sourceHealth,
+      onState: cb => store.onAny(() => cb()),
+      onFreshness: cb => store.onFreshness(cb),
+      onHealth: cb => store.onHealth(cb),
+      mapping: DATA_SOURCE.assetMapping,
+      simulateSensor() {
+        if (source instanceof MockTwinSource && store.sourceHealth.kind === 'mock') source.toggleDemoSensor();
+      },
+      bookmarks: new ViewBookmarks(spatialCatalog),
+      events: store.events,
+      getView: () => normalizeSpatialView(captureSpatialView(true), spatialCatalog).view,
+      locateAsset: showAssetDetail,
+      locateIfc(buildingId, globalId) {
+        const building = buildingById.get(buildingId);
+        const component = building && buildingComponents(building.cfg).get(globalId);
+        if (!building || !component) { hud.notice('当前场景版本中没有该构件，请刷新园区'); return; }
+        const floor = component.floor;
+        applySpatialView({ ...captureSpatialView(), buildingId, level:floor === null ? 'building' : 'floor',
+          floorIdx:floor ?? undefined, exploded:false, target:{kind:'overview'} });
+        const objects = floor === null ? building.pickMeshes : building.loadFloor(floor).imported?.children;
+        const mesh = objects?.find(o => o.userData.ifcPick);
+        if (!(mesh instanceof THREE.Mesh)) return;
+        selection.box.copy(componentBounds(mesh, component)).expandByScalar(0.05);
+        selection.visible = focusedIfc = true;
+        resetView();
+        hud.notice([component.name || component.type, component.tag, globalId].filter(Boolean).join(' · '));
+      },
+      applyView: next => { applySpatialView(next); },
+      beforeOpen: () => hud.prepareWorkspace(),
+      onOriginChange: () => refreshDetail?.()
+    });
+    return workspaceInstance;
+  }).catch(error => {
+    workspaceLoading = undefined;
+    throw error;
+  });
+  return workspaceLoading;
+}
+function withWorkspace(action: (instance: Workspace) => void) {
+  void loadWorkspace().then(action).catch(error => {
+    console.error('空间工作台加载失败', error);
+    hud.notice('空间工作台加载失败，请重试');
+  });
+}
+const workspace: Workspace = {
+  open(section, opener, component) {
+    withWorkspace(instance => instance.open(section, opener, component));
   },
-  bookmarks: new ViewBookmarks(spatialCatalog),
-  events: store.events,
-  getView: () => normalizeSpatialView(captureSpatialView(true), spatialCatalog).view,
-  locateAsset: showAssetDetail,
-  applyView: next => { applySpatialView(next); },
-  beforeOpen: () => hud.prepareWorkspace(),
-  onOriginChange: () => refreshDetail?.()
-});
+  openTrend(assetId, opener) {
+    withWorkspace(instance => instance.openTrend(assetId, opener));
+  },
+  getReturnSection(assetId) {
+    return workspaceInstance?.getReturnSection(assetId);
+  },
+  returnToResults(assetId, opener) {
+    if (workspaceInstance) return workspaceInstance.returnToResults(assetId, opener);
+    withWorkspace(instance => instance.returnToResults(assetId, opener));
+  },
+  clearOrigin() {
+    workspaceInstance?.clearOrigin();
+  },
+  destroy() {
+    workspaceInstance?.destroy();
+  }
+};
 // Coalesce snapshot work, but deliver every ticker transition in order.
 const presentedEvents = new Set<string>();
 // Bound temporary ID bookkeeping even during a synchronous burst before the next frame.
@@ -350,6 +413,10 @@ function resetView(duration = 1.0) {
   engine.scene.updateMatrixWorld(true);
   const layout = mode === 'floor' ? hud.sceneLayout(rect, true) : undefined;
   const viewport = layout ? { canvas: rect, safe: layout.safe } : undefined;
+  if (focusedIfc) {
+    frame(selection.box, duration, undefined, viewport, {minDistance:engine.controls.minDistance});
+    return;
+  }
   if (selectedId) {
     const bounds = mode === 'floor' ? assetBounds(selectedId, locatedSelection) : selection.visible ? selection.box.clone() : assetBounds(selectedId, locatedSelection);
     if (bounds) {
@@ -457,7 +524,7 @@ function applySpatialView(input: unknown, historyMode: 'push' | 'replace' | 'rep
   const assetRoom = next.target.kind === 'asset' ? store.assets.get(next.target.id)?.roomId : undefined;
   const preserveRoom = Boolean(currentRoom) && !spaceChanged && assetRoom === currentRoom;
   detailReturnRoom = preserveRoom ? currentRoom : '';
-  if (spaceChanged || targetChanged || (selectedId && !locatedSelection && !retainPickedSelection)) {
+  if (spaceChanged || targetChanged || (focusedIfc && exploded !== next.exploded) || (selectedId && !locatedSelection && !retainPickedSelection)) {
     if (!preserveRoom) clearRoomFocus();
     clearSelection();
   }
@@ -497,6 +564,7 @@ function applySpatialView(input: unknown, historyMode: 'push' | 'replace' | 'rep
 }
 function enterBuilding(id: string) {
   if (!buildings.some(b => b.cfg.id === id)) return;
+  floorNavigationToken++;
   applySpatialView({ ...captureSpatialView(), level: 'building', buildingId: id, floorIdx: undefined, target: { kind: 'overview' }, exploded: false });
 }
 function openBuilding(id: string) {
@@ -506,10 +574,16 @@ function openBuilding(id: string) {
 }
 function enterFloor(index: number) {
   if (!currentBuilding || !Number.isInteger(index) || index < 0 || index >= currentBuilding.cfg.floors) return;
-  applySpatialView({ ...captureSpatialView(), level: 'floor', floorIdx: index, target: { kind: 'overview' }, exploded: false });
+  const token = ++floorNavigationToken;
+  hud.notice(`正在装配 ${index + 1}F 设备与空间`);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (token !== floorNavigationToken || !currentBuilding || index >= currentBuilding.cfg.floors) return;
+    applySpatialView({ ...captureSpatialView(), level: 'floor', floorIdx: index, target: { kind: 'overview' }, exploded: false });
+  }));
 }
 function goBuildingLevel() { if (currentBuilding) enterBuilding(currentBuilding.cfg.id); }
 function goCampus() {
+  floorNavigationToken++;
   applySpatialView({ ...captureSpatialView(), level: 'campus', buildingId: undefined, floorIdx: undefined, target: { kind: 'overview' }, exploded: false });
 }
 function toggleExploded() {
@@ -537,6 +611,7 @@ function clearSelection() {
   unsubscribeDetail?.();
   unsubscribeDetail = null;
   selection.visible = false;
+  focusedIfc = false;
   hud.hideDetail();
 }
 function detailButtons(info: AssetInfo, state: AssetState | undefined): DetailButton[] {
@@ -624,7 +699,7 @@ initPicking(engine, () => {
   if (!currentBuilding) return [];
   if (mode === 'building' && !exploded) return currentBuilding.pickMeshes;
   return [
-    ...currentBuilding.floors.filter(f => f.group.visible).map(f => f.interior),
+    ...currentBuilding.floors.filter(f => f.group.visible).flatMap(f => f.imported ? [f.interior, f.imported] : [f.interior]),
     ...currentBuilding.group.children.filter(c => c.name.startsWith('elevator-cab-') && c.visible)
   ];
 }, {
@@ -633,7 +708,10 @@ initPicking(engine, () => {
     for (const b of buildings) b.setHighlighted(b.cfg.id === hoverBuildingId || b === currentBuilding);
     if (!pick) { hud.tooltip(null); canvas.style.cursor = 'grab'; return; }
     canvas.style.cursor = 'pointer';
-    if (pick.data.kind === 'building') {
+    if (pick.data.component && mode !== 'campus') {
+      const c = pick.data.component;
+      hud.tooltip(`<b>${escapeText(c.name || c.type)}</b>${escapeText(c.tag)} · 查看实物台账`, x, y);
+    } else if (pick.data.kind === 'building') {
       const b = CAMPUS.buildings.find(b => b.id === pick.data.id);
       const action = mode === 'building' ? '点击进入 1F 室内 · 下方可选择其他楼层' : '点击查看楼栋 · 再次点击进入室内';
       hud.tooltip(`<b>${escapeText(b?.name ?? pick.data.id)}</b>${action}`, x, y);
@@ -643,7 +721,12 @@ initPicking(engine, () => {
     }
   },
   onSelect(pick) {
-    if (!pick) { if (selectedId) closeAssetDetail(); return; }
+    if (!pick) { if (selectedId) closeAssetDetail(); else if (focusedIfc) clearSelection(); return; }
+    if (pick.data.component && mode !== 'campus') {
+      hud.tooltip(null);
+      workspace.open('assets', undefined, {building:pick.data.id, globalId:pick.data.component.globalId});
+      return;
+    }
     if (pick.data.kind === 'building') openBuilding(pick.data.id);
     else {
       abandonAutomaticLayout();
@@ -652,6 +735,7 @@ initPicking(engine, () => {
     }
   },
   onDoubleClick(pick) {
+    if (pick?.data.component && mode !== 'campus') return;
     if (pick?.data.kind === 'building') openBuilding(pick.data.id);
     else if (pick && performance.now() - lastBuildingNavigation > 500) {
       const box = assetBounds(pick.data.id);
@@ -692,6 +776,12 @@ function restoreSpatialHash(initial = false) {
 window.addEventListener('popstate', () => restoreSpatialHash());
 window.addEventListener('hashchange', () => restoreSpatialHash());
 restoreSpatialHash(true);
+const prepareWorkspace = () => void loadWorkspace().catch(() => {});
+const connection = (navigator as Navigator & {
+  connection?: { saveData?: boolean; effectiveType?: string };
+}).connection;
+if (!connection?.saveData && !/^(slow-)?2g$/.test(connection?.effectiveType ?? ''))
+  setTimeout(prepareWorkspace, 900);
 
 const projection = new THREE.Vector3();
 const labelAnchors = buildings.map(b => ({ id: b.cfg.id, x: 0, y: 0, visible: false }));
@@ -714,11 +804,17 @@ const circulationAreas = ['landscape-entry-arrival', 'landscape-promenade', 'lan
   }));
 });
 const circulationClearance: HudSceneLayout['safe'][] = [];
-let frames = 0, fpsStarted = performance.now();
+let frames = 0, fpsStarted = performance.now(), projectionFrame = 0;
 engine.onTick((dt, time) => {
   const env = { alarm: store.alarmActive, night: engine.nightFactor };
   if (campus.group.visible) campus.update(dt, time, env);
   for (const b of buildings) if (b.group.visible) b.update(dt, time, env);
+  frames++;
+  const now = performance.now();
+  if (now - fpsStarted > 900) { hud.setFps(Math.round(frames * 1000 / (now - fpsStarted))); frames = 0; fpsStarted = now; }
+  // Building labels are screen-space overlays; updating them at half the render rate
+  // keeps movement smooth without forcing a DOM/layout pass on every WebGL frame.
+  if (currentFloor >= 0 || (projectionFrame++ & 1)) return;
   const rect = canvas.getBoundingClientRect();
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
@@ -749,9 +845,6 @@ engine.onTick((dt, time) => {
     if (visible) circulationClearance.push(r);
   }
   hud.positionBuildingLabels(labelAnchors, rect, circulationClearance);
-  frames++;
-  const now = performance.now();
-  if (now - fpsStarted > 900) { hud.setFps(Math.round(frames * 1000 / (now - fpsStarted))); frames = 0; fpsStarted = now; }
 });
 
 const statistics: [string, string[]][] = [
@@ -759,10 +852,19 @@ const statistics: [string, string[]][] = [
   ['消防设备', ['fireExtinguisher', 'smokeDetector', 'hydrant', 'alarmPoint', 'exitSign']],
   ['电梯', ['elevator']], ['摄像头', ['cctv']], ['传感器', ['sensor']]
 ];
+let statisticsRevision = -1;
 function refreshStats() {
+  if (document.hidden) return;
+  if (statisticsRevision === store.revision) return;
+  statisticsRevision = store.revision;
+  const counts = store.countTypes(statistics.flatMap(([, types]) => types));
   hud.setStats(statistics.map(([label, types]) => {
     let total = 0, warning = 0;
-    for (const type of types) { const count = store.countByType(type); total += count.total; warning += count.warning; }
+    for (const type of types) {
+      const count = counts.get(type)!;
+      total += count.total;
+      warning += count.warning;
+    }
     return { label, value: warning ? `${total.toLocaleString()} · ${warning} 告警` : total.toLocaleString() };
   }));
 }

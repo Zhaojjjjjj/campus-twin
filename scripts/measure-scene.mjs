@@ -8,6 +8,11 @@ try {
   await page.waitForFunction(() => Boolean(window.__twin));
   const result = await page.evaluate(
     async generate => {
+      if (generate) {
+        const response=await fetch('./api/space');
+        if (response.ok && response.headers.get('Content-Type')?.includes('application/json') && (await response.json()).length)
+          throw new Error('请在只有内置样板的开发数据库中校验或更新基础目录');
+      }
       const twin = window.__twin;
       const nextFrame = () =>
         new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

@@ -1,7 +1,10 @@
+import { ifcBindings } from './ifc-bindings.mjs';
+import { modelLocation } from './model-location.mjs';
+import { initSpace, manageSpace, publishedSpace } from './space.mjs';
 import { initRoster, roster } from './roster.mjs';
 import { initAcceptance, handleAcceptance } from './acceptance.mjs';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { accountService } from './accounts.mjs';
 import { orderFile, orderSchema } from './database.mjs';
@@ -53,6 +56,7 @@ export function orderService(filename = orderFile(), server) {
       const connection = new DatabaseSync(filename);
       try {
         connection.exec('PRAGMA busy_timeout=3000; ' + orderSchema);
+        initSpace(connection);
         initRoster(connection);
         initInspections(connection);
         initAcceptance(connection);
@@ -75,8 +79,10 @@ export function orderService(filename = orderFile(), server) {
     const shiftRoute = path === '/api/shift-summary';
     const trendRoute = path === '/api/telemetry/history';
     const acceptanceRoute = /^\/api\/acceptance(?:\/(?:preview|confirm))?$/.test(path);
+    const ifcRoute = path === '/api/ifc-bindings';
     const rosterRoute = path === '/api/duty-roster';
-    if (!rosterRoute && !acceptanceRoute && !match && !operations && !snapshotRoute && !inspectionRoute && !shiftRoute && !trendRoute) return next();
+    const spaceRoute = /^\/api\/space(?:\/(?:manage|draft|publish))?$/.test(path);
+    if (!ifcRoute && !spaceRoute && !rosterRoute && !acceptanceRoute && !match && !operations && !snapshotRoute && !inspectionRoute && !shiftRoute && !trendRoute) return next();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     try {
@@ -87,12 +93,29 @@ export function orderService(filename = orderFile(), server) {
         if (req.method === 'DELETE') { await accounts.logout(req, res); return res.end('null'); }
         fail(405, '请求方法无效');
       }
+      if (path === '/api/space' && req.method === 'GET') {
+        if (!existsSync(filename)) return res.end('[]');
+        const versions = publishedSpace(await database());
+        return res.end(JSON.stringify(versions.map(({building,assets,revision})=>({building,assets,revision}))));
+      }
       const user = await accounts.current(req);
       if (!user && req.method==='GET' && path==='/api/incidents' && new URLSearchParams(req.url.split('?')[1]).get('view')==='overdue') {
         return res.end(JSON.stringify({count:0}));
       }
       if (!user) fail(401, '请先登录工单账号');
       const params = new URLSearchParams((req.url ?? '').split('?')[1]);
+      if (ifcRoute) {
+        if (user.role !== 'admin') fail(403, '仅管理员可批量绑定 IFC 构件');
+        const body = req.method === 'POST' ? await payload(req, 8*1024*1024) : {};
+        const connection = await database();
+        return res.end(JSON.stringify(ifcBindings(connection, registry, user, req.method, params, body)));
+      }
+      if (spaceRoute) {
+        if (user.role !== 'admin') fail(403,'仅管理员可管理园区空间');
+        const body = req.method==='POST' ? await payload(req, 8*1024*1024) : {};
+        const action = path.split('/')[3];
+        return res.end(JSON.stringify(manageSpace(await database(),user,req.method,action==='manage'?'':action,body)));
+      }
       if (snapshotRoute) {
         if(req.method!=='GET') fail(405,'采集接口只支持读取');
         await database();
@@ -204,7 +227,7 @@ export function orderService(filename = orderFile(), server) {
             if (open) fail(409, '此设备已有未结工单，请在交接台账继续处理');
             order = { id: randomUUID(), eventKey, assetId, title, source, owner, status: 'open',
               ...(event ? {eventId:event.id, externalId:event.externalId, location:event.location,locationText:[event.location?.buildingId,Number.isInteger(event.location?.floorIdx)?(event.location.floorIdx+1)+'F':'',event.location?.roomId,event.location?.modelId,assetId].filter(Boolean).join(' · ')} :
-                body.locationText ? {locationText:field(body.locationText,512)} : {}),
+                body.locationText ? {locationText:field(body.locationText,512)} : {locationText:modelLocation(assetId,db)}),
               startedAtMs: body.startedAtMs, recoveredAtMs: event?.resolvedAtMs ?? null, updatedAtMs: now, revision: 1,
               history: [{ atMs: now, actor: user.name, owner, note, status: 'open' }] };
             db.prepare('INSERT INTO orders VALUES (?,?,?)').run(order.id, eventKey, JSON.stringify(order));

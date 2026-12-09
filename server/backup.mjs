@@ -1,3 +1,4 @@
+import { initSpace } from './space.mjs';
 import { initRoster } from './roster.mjs';
 import { initAcceptance } from './acceptance.mjs';
 import { createHash } from 'node:crypto';
@@ -12,6 +13,8 @@ import { initInspections } from './inspections.mjs';
 
 // Export business tables only. Rebuild derived indexes during restore.
 const operationalTables = {
+  space_versions: ['id','building','data'],
+  space_drafts: ['building','data'],
   duty_roster: ['start','data'],
   device_acceptance: ['assetId','revision','modelId','source','externalId','seenMs','acceptedMs','actor'],
   inspections: ['id','data'],
@@ -103,6 +106,7 @@ export async function runBackup(action, filename, target, source = orderFile(), 
           initAcceptance(db);
           initInspections(db);
           initRoster(db);
+          initSpace(db);
           for(const [table,fields] of Object.entries(operationalTables)) {
             const add=db.prepare('INSERT INTO '+table+'('+fields.join(',')+') VALUES ('+fields.map(()=>'?').join(',')+')');
             for(const record of data.operations[table]??[]) add.run(...fields.map(key=>record[key]));

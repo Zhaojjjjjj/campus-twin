@@ -7,6 +7,7 @@ import type { AssetFreshness, AssetInfo, AssetState } from '../data/types';
 import { MAT, GeoMerger, makeDoor, makeFireExtinguisher, makeHydrant, makeAlarmPoint, makeExitSign, makeCCTV, makeSensor, type PropHandle, type PropEnv } from './props';
 import { createInteriorPlan, type PlannedRoom } from './interior-plan';
 import { buildInteriorArchitecture } from './interior-architecture';
+import { importedGeometry } from './importedGeometry';
 import { furnishRoom, type FurniturePlacement } from './interior-furniture';
 import { furnishingMaterial, monitorMaterial } from './interior-materials';
 import { buildContactShadows, buildInteriorServices } from './interior-details';
@@ -18,7 +19,7 @@ export interface FloorStatusSummary {
   stale: number;
 }
 export interface FloorBuild {
-  group: THREE.Group; interior: THREE.Group;
+  group: THREE.Group; interior: THREE.Group; imported?: THREE.Group;
   assets: { info: AssetInfo; handle?: PropHandle }[]; instPicks: InstPick[];
   shaftDoors: { setOpening(k: number): void; pickId: string; object: THREE.Group }[];
   shaftStops: { x: number; z: number }[];
@@ -29,6 +30,7 @@ export interface FloorBuild {
   setRoomLabelsVisible(visible: boolean): void;
   setRoomFocus(id?: string): void;
   update(dt: number, time: number, env: PropEnv): void;
+  dispose(): void;
 }
 const TOP = 0.3;
 const box = (w: number,h: number,d: number) => new THREE.BoxGeometry(w,h,d);
@@ -194,6 +196,12 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   const plan=createInteriorPlan(b,floorIdx), prefix=plan.id, fid=floorIdx+1;
   const assetId = (suffix: string) => b.aliases?.[prefix + '-' + suffix] ?? prefix + '-' + suffix;
   const group=new THREE.Group(), interior=new THREE.Group(); group.add(interior);
+  const reference = b.imports?.find(m => m.floor === floorIdx);
+  const imported = reference && importedGeometry(reference, b.id);
+  if (imported) {
+    imported.position.y = 0.12;
+    group.add(imported);
+  }
   group.userData.interiorPlan=plan; group.userData.program=plan.title;
   const architecture=buildInteriorArchitecture(b,plan); interior.add(architecture.group);
   const assets: {info:AssetInfo;handle?:PropHandle}[]=[],instPicks:InstPick[]=[];
@@ -296,7 +304,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   const lightById=new Map(lightData.map((p,i)=>[p.id,i]));
   lightData.forEach((p,i)=>{lamps.setColorAt(i,color.setHex(0xffedc8));assets.push({info:makeInfo('light',p.id,`${fid}F-照明灯 ${i+1}`,p.room,{型号:'LED 600×600 面板灯',功率:'36W'})});});
   instPicks.push({mesh:lamps,resolve:i=>lightData[i]?.id??''});
-  const smoke=meshInstances(smokeGeo,screenMaterial,smokeData,ceilY-.13);smoke.castShadow=false;
+  const smoke=meshInstances(smokeGeo,screenMaterial,smokeData,ceilY-.13);smoke.name='interior-smoke-detectors';smoke.castShadow=false;
   const smokeById=new Map(smokeData.map((p,i)=>[p.id,i]));smokeData.forEach((p,i)=>{smoke.setColorAt(i,color.setHex(0xe9ece3));assets.push({info:makeInfo('smokeDetector',p.id,`${fid}F-烟感 ${i+1}`,p.room,{型号:'光电烟感（模拟）'})});});
   instPicks.push({mesh:smoke,resolve:i=>smokeData[i]?.id??''});
 
@@ -502,5 +510,58 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     pools.forEach(light=>{light.visible=lighting;});
     updateLightPools();
   }
-  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setRoomFocus,applyState,applyFreshness,setStatusLayer:applyStatusLayer,statusSummary,update};
+  function dispose() {
+    const shared = new Set([
+      'interior-workstations',
+      'interior-workstation-underframes',
+      'interior-workstation-cable-trays-grommets-feet',
+      'interior-workstation-monitor-input-shells',
+      'interior-workstation-monitor-stands-keys',
+      'interior-workstation-screens',
+      'interior-task-chair-frame',
+      'interior-task-chair-hardware',
+      'interior-task-chair-upholstery',
+      'interior-task-chair-mesh',
+      'interior-server-racks',
+      'interior-rack-recessed-doors-service-panels',
+      'interior-rack-rails-hardware-feet',
+      'interior-smoke-detectors',
+      'interior-contact-shadows'
+    ]);
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+    const ownMaterials = (object: THREE.Mesh | THREE.Line) => {
+      const value = object.material as THREE.Material | THREE.Material[];
+      return Array.isArray(value) ? value : [value];
+    };
+    group.traverse(object => {
+      if (object instanceof THREE.Sprite) {
+        const spriteMaterial = object.material;
+        if (spriteMaterial.map) textures.add(spriteMaterial.map);
+        materials.add(spriteMaterial);
+      }
+      if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points) {
+        if (!shared.has(object.name)) geometries.add(object.geometry);
+      }
+      if (object.name === 'interior-task-chair-mesh')
+        ownMaterials(object as THREE.Mesh).forEach(material => materials.add(material));
+      if (object.parent?.name === 'room-focus-highlight')
+        ownMaterials(object as THREE.Mesh).forEach(material => materials.add(material));
+    });
+    imported?.traverse(object => {
+      if (!(object instanceof THREE.Mesh || object instanceof THREE.Line)) return;
+      geometries.add(object.geometry);
+      ownMaterials(object).forEach(material => materials.add(material));
+    });
+    materials.add(statusMesh.material);
+    materials.add(freshnessMesh.material);
+    materials.add(focusMaterial);
+    materials.add(focusTintMaterial);
+    for (const geometry of geometries) geometry.dispose();
+    for (const texture of textures) texture.dispose();
+    for (const material of materials) material.dispose();
+    group.clear();
+  }
+  return {group,interior,imported,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setRoomFocus,applyState,applyFreshness,setStatusLayer:applyStatusLayer,statusSummary,update,dispose};
 }

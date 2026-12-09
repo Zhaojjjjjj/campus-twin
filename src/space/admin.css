@@ -1,0 +1,215 @@
+:root {
+  font:
+    15px/1.55 'Source Sans 3',
+    'PingFang SC',
+    sans-serif;
+  color: #263f34;
+  background: #f3f4ed;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+header,
+main {
+  max-width: 1230px;
+  margin: auto;
+  padding: 20px clamp(16px, 4vw, 54px);
+}
+header {
+  border-bottom: 1px solid #c7cfc2;
+}
+a {
+  color: #305e46;
+}
+h1 {
+  font-size: clamp(24px, 4vw, 40px);
+  letter-spacing: -0.04em;
+  margin: 8px 0 0;
+}
+h2 {
+  font-size: 20px;
+  margin: 0 0 12px;
+}
+h2:not(:first-child) {
+  margin-top: 24px;
+}
+p {
+  margin: 8px 0;
+  color: #526558;
+}
+.toolbar,
+.actions,
+.room {
+  display: flex;
+  gap: 9px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.toolbar {
+  margin-bottom: 16px;
+}
+.layout {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.sheet,
+#access:not(:empty) {
+  padding: 20px;
+  background: #fffef9;
+  border: 1px solid #cbd2c6;
+  border-radius: 10px;
+  min-width: 0;
+}
+.release,
+details {
+  margin-top: 16px;
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #afbcac;
+  border-radius: 5px;
+  background: #fffef9;
+  padding: 7px 10px;
+  max-width: 100%;
+}
+button {
+  cursor: pointer;
+}
+button:hover {
+  background: #edf2e9;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.primary {
+  background: #305d45;
+  color: white;
+}
+.primary:hover {
+  background: #244e38;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.fields label,
+label {
+  display: grid;
+  gap: 3px;
+}
+.actions {
+  margin: 10px 0;
+}
+#map,
+#preview {
+  width: 100%;
+  display: block;
+  border: 1px solid #ced7ca;
+  border-radius: 6px;
+  background: #eef0e7;
+}
+#map {
+  cursor: crosshair;
+  max-height: 290px;
+}
+#map rect {
+  fill: #c9d3c3;
+  stroke: #748572;
+  stroke-width: 0.55;
+}
+#map rect.current {
+  fill: #5a8668;
+}
+#map text {
+  font-size: 5px;
+  text-anchor: middle;
+  fill: #1c3326;
+  pointer-events: none;
+}
+#preview {
+  aspect-ratio: 1.45;
+  touch-action: none;
+}
+.room {
+  border-top: 1px solid #dce1d7;
+  padding: 8px 0;
+  align-items: center;
+}
+.room input {
+  flex: 1;
+  min-width: 8em;
+}
+.room button {
+  font-size: 13px;
+}
+#message {
+  font-weight: 600;
+}
+summary {
+  cursor: pointer;
+}
+#access form {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: end;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #478764;
+  outline-offset: 2px;
+}
+@media (max-width: 750px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+  .sheet {
+    padding: 15px;
+  }
+}
+
+#preview[hidden] {
+  display: none;
+}
+
+.fields label {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.fields input,
+.fields select {
+  width: 100%;
+  min-width: 0;
+}
+
+#model-import {
+  margin-top: 20px;
+}
+#model-import > label {
+  margin-top: 10px;
+  min-width: 0;
+}
+.import-record {
+  border-top: 1px solid #dce1d7;
+  padding-top: 8px;
+  overflow-wrap: anywhere;
+}
+.import-record details {
+  margin-top: 4px;
+}

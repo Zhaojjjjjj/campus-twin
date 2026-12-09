@@ -1,3 +1,4 @@
+import { publishedSpace } from './space.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { modelLocation } from './model-location.mjs';
@@ -32,7 +33,10 @@ function checklist(db, buildingId, floor, type) {
   catalog ??= JSON.parse(
     readFileSync(new URL('../src/data/model-catalog.json', import.meta.url), 'utf8')
   ).catalog;
-  const building = catalog.find((b) => b.id === buildingId);
+  const version = publishedSpace(db).find(v=>v.building.id===buildingId);
+  const building = version ? {id:buildingId, floors:Array.from({length:version.building.floors},(_,i)=>({
+    rows:version.assets.filter(a=>a.floorIdx===i && fireTypes.has(a.type)).map(a=>[a.id,a.type,a.name])
+  }))} : catalog.find((b) => b.id === buildingId);
   if (
     !building ||
     (floor !== null && (!Number.isInteger(floor) || !building.floors[floor])) ||
@@ -48,7 +52,7 @@ function checklist(db, buildingId, floor, type) {
           .map(([modelId, , name]) => ({
             modelId,
             name,
-            location: modelLocation(modelId),
+            location: modelLocation(modelId,db),
             physicalId: byModel.get(modelId)?.id ?? null,
             floor: index
           }))

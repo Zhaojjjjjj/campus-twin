@@ -4,11 +4,13 @@
  * InstancedMesh 用 resolve(instanceId) 返回资产 id。
  */
 import * as THREE from 'three';
+import type { IfcComponent } from '../../shared/space-model.mjs';
 import type { Engine } from './engine';
 
 export interface PickData {
   kind: 'asset' | 'building';
   id: string;
+  component?: IfcComponent;
   resolve?: (instanceId: number) => string;
 }
 
@@ -52,6 +54,8 @@ export function initPicking(
     const hits = raycaster.intersectObjects(getRoots(), true);
     for (const hit of hits) {
       if (!chainVisible(hit.object)) continue;
+      const component = hit.faceIndex != null && hit.object.userData.ifcPick?.(hit.faceIndex);
+      if (component) return { data: component, point: hit.point.clone() };
       // 沿父链寻找 pick 标记
       let o: THREE.Object3D | null = hit.object;
       while (o) {
