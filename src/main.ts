@@ -594,8 +594,9 @@ function mountAssetDetail(id: string, bounds = assetBounds(id), located = false)
       source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id),
       capabilities: store.sourceCapabilities
     }, {
-      returnLabel: origin === 'search' ? '返回搜索结果' : origin === 'events' ? '返回事件结果' : origin === 'orders' ? '返回当前工单' : undefined,
+      returnLabel: origin === 'acceptance' ? '返回现场验收' : origin === 'search' ? '返回搜索结果' : origin === 'events' ? '返回事件结果' : origin === 'inspections' ? '返回巡检项' : origin === 'incidents' ? '返回共享事件' : origin === 'orders' ? '返回当前工单' : undefined,
       onReturn: () => workspace.returnToResults(id, el.querySelector<HTMLButtonElement>('.d-return') ?? undefined),
+      onTrend: info.type==='sensor' ? () => workspace.openTrend(id,el.querySelector<HTMLButtonElement>('.d-trend') ?? undefined) : undefined,
       onShare: () => workspace.open('share', el.querySelector<HTMLButtonElement>('.d-share') ?? undefined)
     });
   };

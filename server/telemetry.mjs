@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createTrendWriter } from './trends.mjs';
 import { createAssetRegistry } from './assets.mjs';
 import { isLate } from '../shared/telemetry-order.mjs';
 
@@ -13,6 +14,7 @@ export function createTelemetryStore(
     state TEXT NOT NULL, seq INTEGER, ts REAL, activeId TEXT, seenMs INTEGER NOT NULL, PRIMARY KEY(source,identity));
     CREATE TABLE IF NOT EXISTS incident_moments(seq INTEGER PRIMARY KEY,eventId TEXT NOT NULL,atMs INTEGER NOT NULL,status TEXT NOT NULL,deviceMs INTEGER);
     CREATE INDEX IF NOT EXISTS event_moments ON incident_moments(eventId,seq)`);
+  const recordTrend = createTrendWriter(db);
   const read = db.prepare('SELECT * FROM telemetry_devices WHERE source=? AND identity=?');
   const put =
     db.prepare(`INSERT INTO telemetry_devices VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(source,identity) DO UPDATE SET
@@ -121,6 +123,7 @@ export function createTelemetryStore(
           'INSERT INTO telemetry_events VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data'
         ).run(event.id, event.createdAtMs, JSON.stringify(event));
       }
+      recordTrend(asset, state.metrics, time);
       put.run(
         sourceName,
         identity,

@@ -1,0 +1,828 @@
+{
+  "A": [
+    {
+      "title": "园区会客与品牌展陈",
+      "brief": "接待前厅 / 产品展廊 / 咖啡会客",
+      "palette": {
+        "accent": 3697750,
+        "fabric": 8624775,
+        "timber": 12163954,
+        "floor": 14344148,
+        "wall": 15789796
+      },
+      "spine": -0.6,
+      "anchor": {
+        "kind": "exhibition",
+        "title": "园区与产品展廊",
+        "weight": 1,
+        "width": 9
+      },
+      "north": [
+        {
+          "kind": "reception",
+          "title": "服务接待厅",
+          "weight": 1.3
+        },
+        {
+          "kind": "meeting",
+          "title": "访客洽谈室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "cafe",
+          "title": "咖啡会客区",
+          "weight": 1.3
+        },
+        {
+          "kind": "lounge",
+          "title": "访客休息室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "共享办公与企业孵化",
+      "brief": "共享工位 / 团队间 / 路演讨论",
+      "palette": {
+        "accent": 10184782,
+        "fabric": 12098179,
+        "timber": 12096869,
+        "floor": 15130063,
+        "wall": 15920868
+      },
+      "spine": 0.7,
+      "north": [
+        {
+          "kind": "work",
+          "title": "共享办公一区",
+          "weight": 1.7
+        },
+        {
+          "kind": "meeting",
+          "title": "创业团队会议室",
+          "weight": 1
+        },
+        {
+          "kind": "studio",
+          "title": "小组共创室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "孵化团队办公",
+          "weight": 1.8
+        },
+        {
+          "kind": "seminar",
+          "title": "路演讨论区",
+          "weight": 1.2
+        },
+        {
+          "kind": "cafe",
+          "title": "共享茶水间",
+          "weight": 0.9
+        }
+      ]
+    },
+    {
+      "title": "产品研发与项目协作",
+      "brief": "研发工位 / 项目战情 / 测试演示",
+      "palette": {
+        "accent": 4153976,
+        "fabric": 8558752,
+        "timber": 11705214,
+        "floor": 14016480,
+        "wall": 15790313
+      },
+      "spine": 0,
+      "north": [
+        {
+          "kind": "work",
+          "title": "产品研发团队",
+          "weight": 2
+        },
+        {
+          "kind": "studio",
+          "title": "项目战情室",
+          "weight": 1.3
+        },
+        {
+          "kind": "lab",
+          "title": "设备测试室",
+          "weight": 1.1
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "软件研发团队",
+          "weight": 2.1
+        },
+        {
+          "kind": "meeting",
+          "title": "迭代评审室",
+          "weight": 1.2
+        },
+        {
+          "kind": "lounge",
+          "title": "专注休息区",
+          "weight": 1.1
+        }
+      ]
+    },
+    {
+      "title": "设计工作室与创意评审",
+      "brief": "设计长桌 / 材料样板 / 评审画廊",
+      "palette": {
+        "accent": 10184782,
+        "fabric": 12098179,
+        "timber": 12096869,
+        "floor": 15130063,
+        "wall": 15920868
+      },
+      "spine": 1.05,
+      "anchor": {
+        "kind": "exhibition",
+        "title": "设计成果画廊",
+        "weight": 1,
+        "width": 8.2
+      },
+      "north": [
+        {
+          "kind": "studio",
+          "title": "视觉与交互工作室",
+          "weight": 1.5
+        },
+        {
+          "kind": "library",
+          "title": "材料样板室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "studio",
+          "title": "工业设计工作室",
+          "weight": 1.5
+        },
+        {
+          "kind": "seminar",
+          "title": "创意评审室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "企业运营与综合支持",
+      "brief": "运营办公 / 财务档案 / 客服协同",
+      "palette": {
+        "accent": 3697750,
+        "fabric": 8624775,
+        "timber": 12163954,
+        "floor": 14344148,
+        "wall": 15789796
+      },
+      "spine": -0.85,
+      "north": [
+        {
+          "kind": "work",
+          "title": "综合运营部",
+          "weight": 1.6
+        },
+        {
+          "kind": "executive",
+          "title": "人事与财务室",
+          "weight": 1
+        },
+        {
+          "kind": "library",
+          "title": "合同与档案室",
+          "weight": 0.9
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "客户支持中心",
+          "weight": 1.6
+        },
+        {
+          "kind": "meeting",
+          "title": "协同会议室",
+          "weight": 1
+        },
+        {
+          "kind": "cafe",
+          "title": "员工茶水间",
+          "weight": 0.9
+        }
+      ]
+    },
+    {
+      "title": "技术交流与培训中心",
+      "brief": "培训教室 / 研讨空间 / 交流书吧",
+      "palette": {
+        "accent": 6911564,
+        "fabric": 10199934,
+        "timber": 11903101,
+        "floor": 14737873,
+        "wall": 15855588
+      },
+      "spine": 0.4,
+      "anchor": {
+        "kind": "library",
+        "title": "技术交流书吧",
+        "weight": 1,
+        "width": 8.4
+      },
+      "north": [
+        {
+          "kind": "training",
+          "title": "技术培训教室",
+          "weight": 1.6
+        },
+        {
+          "kind": "meeting",
+          "title": "讲师准备室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "training",
+          "title": "产品培训教室",
+          "weight": 1.4
+        },
+        {
+          "kind": "seminar",
+          "title": "开放研讨室",
+          "weight": 1.2
+        }
+      ]
+    },
+    {
+      "title": "管理办公与商务接待",
+      "brief": "管理办公室 / 董事会议 / 商务会客",
+      "palette": {
+        "accent": 10184782,
+        "fabric": 12098179,
+        "timber": 12096869,
+        "floor": 15130063,
+        "wall": 15920868
+      },
+      "spine": -0.35,
+      "north": [
+        {
+          "kind": "executive",
+          "title": "管理办公室一",
+          "weight": 1
+        },
+        {
+          "kind": "executive",
+          "title": "管理办公室二",
+          "weight": 1
+        },
+        {
+          "kind": "meeting",
+          "title": "董事会议室",
+          "weight": 1.6
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "行政秘书办公",
+          "weight": 1.2
+        },
+        {
+          "kind": "lounge",
+          "title": "商务会客厅",
+          "weight": 1.6
+        },
+        {
+          "kind": "dining",
+          "title": "商务茶歇区",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "创新中心与员工会客",
+      "brief": "创新共创 / 企业阅览 / 员工餐叙",
+      "palette": {
+        "accent": 6911564,
+        "fabric": 10199934,
+        "timber": 11903101,
+        "floor": 14737873,
+        "wall": 15855588
+      },
+      "spine": 0.95,
+      "anchor": {
+        "kind": "lounge",
+        "title": "城市会客休闲厅",
+        "weight": 1,
+        "width": 9.8
+      },
+      "north": [
+        {
+          "kind": "studio",
+          "title": "创新共创中心",
+          "weight": 1.6
+        },
+        {
+          "kind": "library",
+          "title": "企业阅览室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "dining",
+          "title": "员工餐叙区",
+          "weight": 1.4
+        },
+        {
+          "kind": "seminar",
+          "title": "创新分享室",
+          "weight": 1.1
+        }
+      ]
+    }
+  ],
+  "B": [
+    {
+      "title": "运行监控与值守中心",
+      "brief": "监控大屏 / 调度席 / 值守交接",
+      "palette": {
+        "accent": 4153976,
+        "fabric": 8558752,
+        "timber": 11705214,
+        "floor": 14016480,
+        "wall": 15790313
+      },
+      "spine": -0.65,
+      "anchor": {
+        "kind": "noc",
+        "title": "运行监控指挥厅",
+        "weight": 1,
+        "width": 9.2
+      },
+      "north": [
+        {
+          "kind": "meeting",
+          "title": "值守交接室",
+          "weight": 1
+        },
+        {
+          "kind": "utility",
+          "title": "备品与工具间",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "调度支持办公",
+          "weight": 1
+        },
+        {
+          "kind": "lounge",
+          "title": "值班休息室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "云计算与算力机房",
+      "brief": "计算机柜 / 配电辅助 / 检修准备",
+      "palette": {
+        "accent": 4153976,
+        "fabric": 8558752,
+        "timber": 11705214,
+        "floor": 14016480,
+        "wall": 15790313
+      },
+      "spine": 1,
+      "north": [
+        {
+          "kind": "rack",
+          "title": "计算资源机房",
+          "weight": 1.8
+        },
+        {
+          "kind": "utility",
+          "title": "配电辅助间",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "rack",
+          "title": "存储资源机房",
+          "weight": 1.6
+        },
+        {
+          "kind": "workshop",
+          "title": "检修准备室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "网络通信与灾备中心",
+      "brief": "网络机柜 / 灾备阵列 / 通信测试",
+      "palette": {
+        "accent": 3697750,
+        "fabric": 8624775,
+        "timber": 12163954,
+        "floor": 14344148,
+        "wall": 15789796
+      },
+      "spine": -1.1,
+      "north": [
+        {
+          "kind": "rack",
+          "title": "网络交换机房",
+          "weight": 1.5
+        },
+        {
+          "kind": "lab",
+          "title": "通信测试室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "rack",
+          "title": "灾备存储机房",
+          "weight": 1.7
+        },
+        {
+          "kind": "noc",
+          "title": "灾备监视室",
+          "weight": 1.1
+        }
+      ]
+    },
+    {
+      "title": "设施运维与系统验证",
+      "brief": "系统验证 / 运维工坊 / 技术办公",
+      "palette": {
+        "accent": 6911564,
+        "fabric": 10199934,
+        "timber": 11903101,
+        "floor": 14737873,
+        "wall": 15855588
+      },
+      "spine": 0.35,
+      "north": [
+        {
+          "kind": "lab",
+          "title": "系统验证实验室",
+          "weight": 1.4
+        },
+        {
+          "kind": "utility",
+          "title": "设施设备间",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "workshop",
+          "title": "设施运维工坊",
+          "weight": 1.4
+        },
+        {
+          "kind": "work",
+          "title": "运维工程师办公",
+          "weight": 1
+        }
+      ]
+    }
+  ],
+  "C": [
+    {
+      "title": "创客工坊与成果展示",
+      "brief": "模型制作 / 样品展陈 / 接待讨论",
+      "palette": {
+        "accent": 10184782,
+        "fabric": 12098179,
+        "timber": 12096869,
+        "floor": 15130063,
+        "wall": 15920868
+      },
+      "spine": -0.7,
+      "anchor": {
+        "kind": "exhibition",
+        "title": "创新成果展示厅",
+        "weight": 1,
+        "width": 6.8
+      },
+      "north": [
+        {
+          "kind": "workshop",
+          "title": "创客模型工坊",
+          "weight": 1.2
+        },
+        {
+          "kind": "reception",
+          "title": "创客接待室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "studio",
+          "title": "创意共创室",
+          "weight": 1.3
+        },
+        {
+          "kind": "cafe",
+          "title": "交流茶歇区",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "电子研发与精密测试",
+      "brief": "电子工台 / 仪器测试 / 研发办公",
+      "palette": {
+        "accent": 4153976,
+        "fabric": 8558752,
+        "timber": 11705214,
+        "floor": 14016480,
+        "wall": 15790313
+      },
+      "spine": 0.75,
+      "north": [
+        {
+          "kind": "lab",
+          "title": "电子研发实验室",
+          "weight": 1.4
+        },
+        {
+          "kind": "lab",
+          "title": "精密仪器测试室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "嵌入式研发办公",
+          "weight": 1.5
+        },
+        {
+          "kind": "meeting",
+          "title": "测试评审室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "智能硬件与样机装配",
+      "brief": "样机装配 / 硬件验证 / 产品协作",
+      "palette": {
+        "accent": 3697750,
+        "fabric": 8624775,
+        "timber": 12163954,
+        "floor": 14344148,
+        "wall": 15789796
+      },
+      "spine": -0.45,
+      "north": [
+        {
+          "kind": "workshop",
+          "title": "智能硬件装配室",
+          "weight": 1.6
+        },
+        {
+          "kind": "utility",
+          "title": "零件与工具室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "lab",
+          "title": "硬件验证实验室",
+          "weight": 1.3
+        },
+        {
+          "kind": "studio",
+          "title": "产品协作工作室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "材料研究与环境实验",
+      "brief": "材料台架 / 环境试验 / 样本记录",
+      "palette": {
+        "accent": 6911564,
+        "fabric": 10199934,
+        "timber": 11903101,
+        "floor": 14737873,
+        "wall": 15855588
+      },
+      "spine": 1.1,
+      "north": [
+        {
+          "kind": "lab",
+          "title": "材料研究实验室",
+          "weight": 1.5
+        },
+        {
+          "kind": "utility",
+          "title": "实验样本库",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "lab",
+          "title": "环境试验室",
+          "weight": 1.3
+        },
+        {
+          "kind": "library",
+          "title": "样本记录与分析室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "设计验证与联合研究",
+      "brief": "联合研究 / 设计验证 / 项目研讨",
+      "palette": {
+        "accent": 10184782,
+        "fabric": 12098179,
+        "timber": 12096869,
+        "floor": 15130063,
+        "wall": 15920868
+      },
+      "spine": -1.05,
+      "north": [
+        {
+          "kind": "studio",
+          "title": "设计验证工作室",
+          "weight": 1.5
+        },
+        {
+          "kind": "lab",
+          "title": "产品测评室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "work",
+          "title": "联合研究团队",
+          "weight": 1.5
+        },
+        {
+          "kind": "seminar",
+          "title": "项目研讨室",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "学术交流与研究办公",
+      "brief": "研究员办公 / 学术研讨 / 专业阅览",
+      "palette": {
+        "accent": 4153976,
+        "fabric": 8558752,
+        "timber": 11705214,
+        "floor": 14016480,
+        "wall": 15790313
+      },
+      "spine": 0.2,
+      "anchor": {
+        "kind": "library",
+        "title": "专业文献阅览室",
+        "weight": 1,
+        "width": 7.2
+      },
+      "north": [
+        {
+          "kind": "work",
+          "title": "研究员办公区",
+          "weight": 1.3
+        },
+        {
+          "kind": "meeting",
+          "title": "课题讨论室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "seminar",
+          "title": "学术交流室",
+          "weight": 1.3
+        },
+        {
+          "kind": "lounge",
+          "title": "研究会客室",
+          "weight": 1
+        }
+      ]
+    }
+  ],
+  "D": [
+    {
+      "title": "发布报告与活动接待",
+      "brief": "报告厅 / 活动前厅 / 展示与后台",
+      "palette": {
+        "accent": 10184782,
+        "fabric": 12098179,
+        "timber": 12096869,
+        "floor": 15130063,
+        "wall": 15920868
+      },
+      "spine": -0.6,
+      "anchor": {
+        "kind": "auditorium",
+        "title": "多媒体发布报告厅",
+        "weight": 1,
+        "width": 18
+      },
+      "north": [
+        {
+          "kind": "reception",
+          "title": "活动签到前厅",
+          "weight": 1.3
+        },
+        {
+          "kind": "exhibition",
+          "title": "主题展陈廊",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "lounge",
+          "title": "嘉宾休息室",
+          "weight": 1
+        },
+        {
+          "kind": "utility",
+          "title": "活动准备间",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "title": "多功能会议与商务配套",
+      "brief": "培训会议 / 圆桌研讨 / 商务茶歇",
+      "palette": {
+        "accent": 3697750,
+        "fabric": 8624775,
+        "timber": 12163954,
+        "floor": 14344148,
+        "wall": 15789796
+      },
+      "spine": 0.8,
+      "north": [
+        {
+          "kind": "training",
+          "title": "多功能培训厅",
+          "weight": 1.7
+        },
+        {
+          "kind": "meeting",
+          "title": "中型会议室",
+          "weight": 1.2
+        },
+        {
+          "kind": "meeting",
+          "title": "小型洽谈室",
+          "weight": 1
+        }
+      ],
+      "south": [
+        {
+          "kind": "seminar",
+          "title": "圆桌研讨厅",
+          "weight": 1.6
+        },
+        {
+          "kind": "dining",
+          "title": "商务茶歇区",
+          "weight": 1.3
+        },
+        {
+          "kind": "lounge",
+          "title": "会议休息区",
+          "weight": 1
+        }
+      ]
+    }
+  ]
+}

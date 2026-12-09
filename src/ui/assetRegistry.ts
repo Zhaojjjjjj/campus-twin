@@ -26,38 +26,66 @@ export function mountAssetRegistry(
   let rows: PhysicalAsset[] = [],
     admin = false,
     selected: PhysicalAsset | undefined;
-  let version = 0;
+  let version = 0,
+    listVersion = 0,
+    page = 1;
   pane.innerHTML =
-    '<div class="order-head"><h3>实物资产台账</h3><button class="workspace-button" data-add hidden>登记资产</button></div><label class="workspace-field">搜索实物资产<input type="search" placeholder="编号、名称、外部设备或位置"></label><p role="status"></p><ul class="workspace-list"></ul><section data-detail></section>';
+    '<div class="order-head"><h3>实物资产台账</h3><button class="workspace-button" data-add hidden>登记资产</button></div><label class="workspace-field">搜索实物资产<input type="search" placeholder="编号、名称、外部设备或位置"></label><div class="workspace-filter-grid"><label class="workspace-field">楼栋<input data-building placeholder="全部楼栋"></label><label class="workspace-field">楼层<input data-floor type="number" min="1" max="1000" placeholder="全部楼层"></label><label class="workspace-field">模型绑定<select data-binding><option value="">全部</option><option value="unbound">未绑定模型</option><option value="bound">已绑定模型</option></select></label></div><p role="status"></p><ul class="workspace-list"></ul><div><button class="workspace-button" data-prev>上一页</button> <button class="workspace-button" data-next>下一页</button></div><section data-detail></section>';
   const detail = pane.querySelector<HTMLElement>('[data-detail]')!;
   const list = pane.querySelector('ul')!;
   const status = pane.querySelector<HTMLElement>('[role=status]')!;
   const search = pane.querySelector<HTMLInputElement>('input[type=search]')!;
-  function render() {
-    const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const matches = rows.filter(a =>
-      words.every(w =>
-        [a.name, a.id, a.source, a.externalId, formatLocation(a)].join(' ').toLowerCase().includes(w)
-      )
-    );
-    status.textContent = matches.length ? '共 ' + matches.length + ' 项实物资产' : '暂无匹配的实物资产';
-    list.innerHTML = matches
+  function render(total: number) {
+    status.textContent = total
+      ? `共 ${total} 项实物资产 · 第 ${page} / ${Math.ceil(total / 20)} 页`
+      : '暂无匹配的实物资产';
+    pane.querySelector<HTMLButtonElement>('[data-prev]')!.disabled = page <= 1;
+    pane.querySelector<HTMLButtonElement>('[data-next]')!.disabled = page * 20 >= total;
+    list.innerHTML = rows
       .map(
-        a =>
+        (a) =>
           `<li class="order-row"><button type="button" class="workspace-button" data-id="${h(a.id)}">${h(a.name)}</button><p>${h(a.id)} · ${h(formatLocation(a) || '位置待登记')}</p></li>`
       )
       .join('');
   }
   async function load() {
+    const token = ++listVersion;
+    const value = (key: string) => pane.querySelector<HTMLInputElement>('[data-' + key + ']')!.value.trim();
+    const params = new URLSearchParams({
+      page: String(page),
+      q: search.value,
+      building: value('building'),
+      floor: value('floor'),
+      binding: value('binding')
+    });
     try {
-      const result = await operationsRequest<{ role: string; assets: PhysicalAsset[] }>('assets', signal);
-      if (signal.aborted) return;
+      const result = await operationsRequest<{
+        role: string;
+        assets: PhysicalAsset[];
+        total: number;
+        page: number;
+      }>('assets?' + params, signal);
+      if (signal.aborted || token !== listVersion) return;
+      page = result.page;
       rows = result.assets;
       admin = result.role === 'admin';
       pane.querySelector<HTMLButtonElement>('[data-add]')!.hidden = !admin;
-      render();
+      render(result.total);
     } catch (error) {
-      if (!signal.aborted) showOperationError(status, error, login);
+      if (!signal.aborted && token === listVersion) {
+        rows = [];
+        list.replaceChildren();
+        pane.querySelector<HTMLButtonElement>('[data-prev]')!.disabled = true;
+        pane.querySelector<HTMLButtonElement>('[data-next]')!.disabled = true;
+        if ((error as { status?: number }).status === 401) {
+          ++version;
+          admin = false;
+          selected = undefined;
+          pane.querySelector<HTMLButtonElement>('[data-add]')!.hidden = true;
+          detail.replaceChildren();
+        }
+        showOperationError(status, error, login);
+      }
     }
   }
   async function show(asset: PhysicalAsset) {
@@ -74,7 +102,7 @@ export function mountAssetRegistry(
       if (seq !== version || signal.aborted) return;
       detail.querySelector('ol')!.innerHTML = result.history
         .map(
-          r =>
+          (r) =>
             `<li><time>${h(new Date(r.changedAt).toLocaleString())}</time> · ${h(r.changedBy)}<p>${h(formatLocation(r.snapshot))} · ${h([r.snapshot.source, r.snapshot.externalId].filter(Boolean).join(' / '))}</p><p>${h(r.reason)}</p></li>`
         )
         .join('');
@@ -114,7 +142,7 @@ export function mountAssetRegistry(
         })
         .join('') +
       '<datalist id="registry-models">' +
-      Array.from(models.values(), m => '<option value="' + h(m.id) + '">' + h(m.name) + '</option>').join(
+      Array.from(models.values(), (m) => '<option value="' + h(m.id) + '">' + h(m.name) + '</option>').join(
         ''
       ) +
       '</datalist><p role="alert"></p><button class="workspace-button workspace-primary">保存资产</button></form>';
@@ -128,7 +156,7 @@ export function mountAssetRegistry(
         input('roomId').value = model.roomId ?? '';
       }
     };
-    el.onsubmit = async e => {
+    el.onsubmit = async (e) => {
       e.preventDefault();
       const save = el.querySelector('button')!;
       save.disabled = true;
@@ -152,14 +180,28 @@ export function mountAssetRegistry(
       }
     };
   }
-  search.oninput = render;
+  for (const field of [
+    search,
+    ...pane.querySelectorAll('input[data-building],input[data-floor],select[data-binding]')
+  ])
+    field.addEventListener(
+      'input',
+      () => {
+        page = 1;
+        void load();
+      },
+      { signal }
+    );
   pane.addEventListener(
     'click',
-    e => {
+    (e) => {
       const button = (e.target as Element).closest('button');
       if (!button) return;
-      if (button.dataset.id) {
-        const asset = rows.find(r => r.id === button.dataset.id);
+      if (button.hasAttribute('data-prev') || button.hasAttribute('data-next')) {
+        page += button.hasAttribute('data-prev') ? -1 : 1;
+        void load();
+      } else if (button.dataset.id) {
+        const asset = rows.find((r) => r.id === button.dataset.id);
         if (asset) void show(asset);
       } else if (button.hasAttribute('data-add')) form();
       else if (button.hasAttribute('data-edit') && selected) form(selected);

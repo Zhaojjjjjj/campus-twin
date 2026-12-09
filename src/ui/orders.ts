@@ -18,7 +18,7 @@ interface BackupStatus {
 }
 interface Order {
   id: string; assetId: string; source: string; title: string; eventKey: string; owner: string; status: Status;
-  eventId?: string; locationText?: string; currentModelId?:string|null; lastNote?:string;
+  eventId?: string; inspectionId?: string; physicalId?: string; locationText?: string; currentModelId?:string|null; lastNote?:string;
   revision: number; startedAtMs: number; recoveredAtMs: number | null;
   history: { atMs: number; actor?: string; owner: string; status: Status; note: string }[];
 }
@@ -35,7 +35,7 @@ async function request<T>(url: string, method = 'GET', body?: unknown): Promise<
 }
 
 export function createOrderPane(pane: HTMLElement, assets: ReadonlyMap<string, AssetInfo>,
-  getSource: () => SourceHealth['kind'], locate: (id: string, orderId?: string) => void, history: () => readonly SessionEvent[]) {
+  getSource: () => SourceHealth['kind'], locate: (id: string, orderId?: string) => void, history: () => readonly SessionEvent[], inspection:(planId:string,orderId:string)=>void) {
   let version = 0;
   let user: User | null = null;
   let resumeAfterLogin: (() => void) | undefined;
@@ -192,13 +192,13 @@ export function createOrderPane(pane: HTMLElement, assets: ReadonlyMap<string, A
     const choices: Status[] = item?.status === 'review' && user?.role === 'admin' ? ['review', 'closed', 'open'] : ['open', 'review'];
     const shared = incident && 'sourceKey' in incident ? incident : undefined;
     const source = item?.source ?? shared?.sourceKey ?? draftSource;
-    const modelId = item?.eventId ? item.currentModelId : shared ? shared.location?.modelId : id;
+    const modelId = item?.eventId || item?.physicalId ? item.currentModelId : shared ? shared.location?.modelId : id;
     const canLocate = !!modelId && assets.has(modelId);
     pane.innerHTML = `${accountBar()}<div class="order-head"><button class="workspace-button" data-act="list">返回台账</button>
       <button class="workspace-button" data-act="locate" ${!canLocate ? 'disabled title="当前实物尚未绑定可定位的模型"' : ''}>定位设备</button></div>
       <h3>${h(item?.title ?? incident?.title)}</h3><p class="workspace-row-meta">${h(item?.locationText ?? (shared ? formatLocation(shared.location) : locationText(id)))} · ${h(sourceNames[source as keyof typeof sourceNames] ?? source)}</p>
       <p>异常发生 ${h(date(item?.startedAtMs ?? incident!.startedAtMs))}</p>
-      ${item ? `<p>工单编号 ${h(item.id)}</p><p>设备恢复时间　${item.recoveredAtMs ? h(date(item.recoveredAtMs)) : '暂无恢复记录'}</p>
+      ${item ? `<p>工单编号 ${h(item.id)}</p>${item.inspectionId ? '<button class="workspace-button" data-act="inspection">查看原巡检项</button>' : ''}<p>设备恢复时间　${item.recoveredAtMs ? h(date(item.recoveredAtMs)) : '暂无恢复记录'}</p>
       <ol class="order-history">${item.history.map(entry => `<li><b>${h(labels[entry.status])} · ${h(entry.owner)}</b> · 操作人 ${h(entry.actor ?? '历史记录未登记')} <time>${h(date(entry.atMs))}</time><p>${h(entry.note)}</p></li>`).join('')}</ol>` : ''}
       ${closed || user?.role === 'viewer' ? '' : `<form class="order-form"><label class="workspace-field">负责人或班组<input name="owner" required maxlength="80" value="${h(item?.owner)}"></label>
       ${item ? `<label class="workspace-field">处理状态<select name="status">${choices.map(status => `<option value="${status}" ${item.status === status ? 'selected' : ''}>${labels[status]}</option>`).join('')}</select></label>` : ''}
@@ -306,6 +306,7 @@ export function createOrderPane(pane: HTMLElement, assets: ReadonlyMap<string, A
       }).catch(error => { if (token === version) message(errorText(error)); button.disabled = false; });
       return;
     }
+    if (button.dataset.act === 'inspection' && editing?.inspectionId) inspection(editing.inspectionId,editing.id);
     if (button.dataset.act === 'list') void list();
     if (button.dataset.act === 'export') void exportOrders(button);
     if (button.dataset.act === 'prev' || button.dataset.act === 'next') {
@@ -389,5 +390,5 @@ export function createOrderPane(pane: HTMLElement, assets: ReadonlyMap<string, A
       pane.querySelector<HTMLInputElement>('input[name=owner]')?.focus();
     } catch (error) { if (token === version) message(errorText(error)); }
   }
-  return { list, recover, draft, stopBackupWatch };
+  return { list, recover, draft, stopBackupWatch, login(resume:()=>void) { ++version; loginForm(resume); } };
 }

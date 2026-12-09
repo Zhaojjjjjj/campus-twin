@@ -192,6 +192,7 @@ const smokeGeo=join([new THREE.CylinderGeometry(0.09,0.105,0.04,14),new THREE.Sp
 
 export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   const plan=createInteriorPlan(b,floorIdx), prefix=plan.id, fid=floorIdx+1;
+  const assetId = (suffix: string) => b.aliases?.[prefix + '-' + suffix] ?? prefix + '-' + suffix;
   const group=new THREE.Group(), interior=new THREE.Group(); group.add(interior);
   group.userData.interiorPlan=plan; group.userData.program=plan.title;
   const architecture=buildInteriorArchitecture(b,plan); interior.add(architecture.group);
@@ -199,7 +200,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   const handles=new Map<string,PropHandle>();
   const makeInfo=(type:AssetInfo['type'],id:string,name:string,room?:PlannedRoom,meta:AssetInfo['meta']={}):AssetInfo=>({id,type,name,buildingId:b.id,buildingName:b.name,floorIdx,roomId:room?.id,roomName:room?.title,meta:{楼层用途:plan.title,...meta}});
   const register=(type:AssetInfo['type'],suffix:string,name:string,handle:PropHandle,room?:PlannedRoom,meta:AssetInfo['meta']={})=>{
-    const id=`${prefix}-${suffix}`;handle.object.userData.pick={kind:'asset',id};handles.set(id,handle);assets.push({info:makeInfo(type,id,name,room,meta),handle});interior.add(handle.object);return id;
+    const id=assetId(suffix);handle.object.userData.pick={kind:'asset',id};handles.set(id,handle);assets.push({info:makeInfo(type,id,name,room,meta),handle});interior.add(handle.object);return id;
   };
   for(const door of architecture.doors)register('door',door.id,`${fid}F-${door.title}`,makeDoor(new THREE.Vector3(door.x,TOP,door.z),door.ry,door.width,2.1),plan.rooms.find(r=>r.id===door.roomId),{宽度:`${door.width}m`,门禁:'模拟授权'});
 
@@ -212,9 +213,9 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   function addGrid(room:PlannedRoom){
     const w=room.x1-room.x0,d=room.z1-room.z0;
     const nx=Math.max(1,Math.round(w/4.0)),nz=Math.max(1,Math.round(d/4.0));
-    for(let ix=0;ix<nx;ix++)for(let iz=0;iz<nz;iz++)lightData.push({id:`${prefix}-L${lightData.length+1}`,x:room.x0+(ix+.5)*w/nx,z:room.z0+(iz+.5)*d/nz,room});
+    for(let ix=0;ix<nx;ix++)for(let iz=0;iz<nz;iz++)lightData.push({id:assetId(`L${lightData.length+1}`),x:room.x0+(ix+.5)*w/nx,z:room.z0+(iz+.5)*d/nz,room});
     const sx=Math.max(1,Math.round(w/6.0)),sz=Math.max(1,Math.round(d/6.0));
-    for(let ix=0;ix<sx;ix++)for(let iz=0;iz<sz;iz++)smokeData.push({id:`${prefix}-S${smokeData.length+1}`,x:room.x0+(ix+.5)*w/sx+0.25,z:room.z0+(iz+.5)*d/sz+0.15,room});
+    for(let ix=0;ix<sx;ix++)for(let iz=0;iz<sz;iz++)smokeData.push({id:assetId(`S${smokeData.length+1}`),x:room.x0+(ix+.5)*w/sx+0.25,z:room.z0+(iz+.5)*d/sz+0.15,room});
   }
   for(const room of plan.rooms){
     const furnished=furnishRoom(room,plan.palette);
@@ -226,7 +227,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
       if(Array.isArray(material))throw new Error('Furniture must use one material per merged mesh');
       decorMaterials.set(material.uuid,material);decor.add(object.geometry,object.matrixWorld,material.uuid);
     });
-    for(const p of furnished.workstations){const id=`${prefix}-D${String(desks.length+1).padStart(3,'0')}`;desks.push({...p,id,room,occupied:false});assets.push({info:makeInfo('desk',id,`${room.title}·工位${desks.length}`,room,{规格:'1.4×0.72m',工位号:id})});}
+    for(const p of furnished.workstations){const id=assetId(`D${String(desks.length+1).padStart(3,'0')}`);desks.push({...p,id,room,occupied:false});assets.push({info:makeInfo('desk',id,`${room.title}·工位${desks.length}`,room,{规格:'1.4×0.72m',工位号:id})});}
     addGrid(room);
     const side=room.door.side;
     const angle={north:Math.PI,south:0,east:Math.PI/2,west:-Math.PI/2}[side];
@@ -242,7 +243,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     for(let i=0;i<n;i++){
       const x=length>depth?corridor.x0+(i+.5)*length/n:(corridor.x0+corridor.x1)/2;
       const z=length>depth?(corridor.z0+corridor.z1)/2:corridor.z0+(i+.5)*depth/n;
-      if(!lightData.some(p=>Math.hypot(p.x-x,p.z-z)<1))lightData.push({id:`${prefix}-L${lightData.length+1}`,x,z});
+      if(!lightData.some(p=>Math.hypot(p.x-x,p.z-z)<1))lightData.push({id:assetId(`L${lightData.length+1}`),x,z});
     }
   }
   interior.add(buildContactShadows(placements), buildInteriorServices(b, plan, lightData));

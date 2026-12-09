@@ -82,7 +82,11 @@ export function accountService(filename) {
     (await database()).prepare('DELETE FROM sessions WHERE digest=?').run(digest(tokenFrom(req)));
     res.setHeader('Set-Cookie', cookie(req, '', 0));
   }
-  return { current, login, logout };
+  async function dutyStaff() {
+    return (await database()).prepare("SELECT name FROM accounts WHERE role IN ('operator','admin') ORDER BY name")
+      .all().map(row => row.name);
+  }
+  return { current, login, logout, dutyStaff };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

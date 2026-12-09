@@ -1,3 +1,5 @@
+import { initRoster } from './roster.mjs';
+import { initAcceptance } from './acceptance.mjs';
 import { createHash } from 'node:crypto';
 import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -6,9 +8,14 @@ import { orderFile, orderSchema } from './database.mjs';
 
 import { createTelemetryStore } from './telemetry.mjs';
 import { initClaims } from './incidents.mjs';
+import { initInspections } from './inspections.mjs';
 
 // Export business tables only. Rebuild derived indexes during restore.
 const operationalTables = {
+  duty_roster: ['start','data'],
+  device_acceptance: ['assetId','revision','modelId','source','externalId','seenMs','acceptedMs','actor'],
+  inspections: ['id','data'],
+  sensor_minutes: ['assetId','atMs','temp','humidity','co2'],
   physical_assets: ['id','source','externalId','data'],
   asset_changes: ['seq','assetId','changedAt','changedBy','reason','snapshot'],
   telemetry_events: ['id','created_ms','data'],
@@ -93,6 +100,9 @@ export async function runBackup(action, filename, target, source = orderFile(), 
         if(data.version===2) {
           createTelemetryStore(db);
           initClaims(db);
+          initAcceptance(db);
+          initInspections(db);
+          initRoster(db);
           for(const [table,fields] of Object.entries(operationalTables)) {
             const add=db.prepare('INSERT INTO '+table+'('+fields.join(',')+') VALUES ('+fields.map(()=>'?').join(',')+')');
             for(const record of data.operations[table]??[]) add.run(...fields.map(key=>record[key]));

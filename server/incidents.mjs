@@ -7,7 +7,7 @@ export function initClaims(db) {
     'CREATE TABLE IF NOT EXISTS incident_claims(eventId TEXT PRIMARY KEY, claimedBy TEXT NOT NULL,claimedAtMs INTEGER NOT NULL,team TEXT NOT NULL)'
   );
 }
-export function handleIncidents({ db, user, req, res, path, body, params, health }) {
+export function handleIncidents({ db, registry, user, req, res, path, body, params, health }) {
   const [, id, operation] = path.split('/').slice(2);
   initClaims(db);
   const canClaim = ['admin', 'operator'].includes(user.role);
@@ -18,13 +18,11 @@ export function handleIncidents({ db, user, req, res, path, body, params, health
     const dueAtMs = event.createdAtMs + 60000 * (Number.isFinite(mins) && mins >= 0 ? mins : 15);
     return { event, claim: receipt, dueAtMs, overdue: !receipt && event.active && Date.now() >= dueAtMs };
   }
+  const overdueWhere =
+    " FROM telemetry_events e WHERE created_ms<=? AND json_extract(data,'$.active')=1 AND NOT EXISTS(SELECT 1 FROM incident_claims c WHERE c.eventId=e.id)";
+  const cutoff = Date.now() - 60000 * (Number.isFinite(mins) && mins >= 0 ? mins : 15);
   if (!id && req.method === 'GET' && params.get('view') === 'overdue') {
-    const cutoff = Date.now() - 60000 * (Number.isFinite(mins) && mins >= 0 ? mins : 15);
-    const result = db
-      .prepare(
-        "SELECT count(*) AS count FROM telemetry_events e WHERE created_ms<=? AND json_extract(data,'$.active')=1 AND NOT EXISTS(SELECT 1 FROM incident_claims c WHERE c.eventId=e.id)"
-      )
-      .get(cutoff);
+    const result = db.prepare('SELECT count(*) AS count' + overdueWhere).get(cutoff);
     return res.end(JSON.stringify(result));
   }
   if (!id && req.method === 'GET') {
@@ -38,7 +36,13 @@ export function handleIncidents({ db, user, req, res, path, body, params, health
       limit > 100
     )
       fail(400, '分页参数无效');
-    const rows = listEvents(db, { limit: limit + 1, offset });
+    const rows =
+      params.get('filter') === 'overdue'
+        ? db
+            .prepare('SELECT data' + overdueWhere + ' ORDER BY created_ms,e.id LIMIT ? OFFSET ?')
+            .all(cutoff, limit + 1, offset)
+            .map((row) => JSON.parse(row.data))
+        : listEvents(db, { limit: limit + 1, offset });
     return res.end(
       JSON.stringify({
         canClaim,
@@ -70,11 +74,11 @@ export function handleIncidents({ db, user, req, res, path, body, params, health
   const orders = db
     .prepare('SELECT data FROM orders WHERE eventKey=?')
     .all('incident:' + id)
-    .map(row => JSON.parse(row.data));
+    .map((row) => JSON.parse(row.data));
   const timeline = db
     .prepare('SELECT atMs,status,deviceMs FROM incident_moments WHERE eventId=? ORDER BY seq')
     .all(id)
-    .map(row => ({
+    .map((row) => ({
       ...row,
       title: row.status.startsWith('late-')
         ? '已忽略迟到上报（' + row.status.slice(5) + '）'
@@ -95,6 +99,12 @@ export function handleIncidents({ db, user, req, res, path, body, params, health
       });
   timeline.sort((a, b) => a.atMs - b.atMs);
   res.end(
-    JSON.stringify({ ...detail, canClaim, orders: orders.map(({ id, title }) => ({ id, title })), timeline })
+    JSON.stringify({
+      ...detail,
+      canClaim,
+      currentLocation: event.assetId ? registry.get(event.assetId) : null,
+      orders: orders.map(({ id, title }) => ({ id, title })),
+      timeline
+    })
   );
 }

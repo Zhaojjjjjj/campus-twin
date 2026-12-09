@@ -509,7 +509,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       button.setAttribute('aria-pressed', String(selected));
     });
     updateLabels();
-    const programme = curBld && curFloor !== undefined ? FLOOR_PROGRAMS[curBld]?.[curFloor] : undefined;
+    const programme = curBld && curFloor !== undefined ? (CAMPUS.buildings.find(b=>b.id===curBld)?.programs ?? FLOOR_PROGRAMS[curBld])?.[curFloor] : undefined;
     roomView.hidden = curMode !== 'floor' || !cb.onRoom;
     if (curMode !== 'floor') curRoom = '';
     const roomKey = `${curBld}:${curFloor}`;
@@ -562,7 +562,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
           button.type = 'button';
           button.dataset.f = String(idx);
           button.textContent = floorLabel(idx);
-          const title = FLOOR_PROGRAMS[curBld!]?.[idx]?.title ?? '';
+          const title = (CAMPUS.buildings.find(b=>b.id===curBld)?.programs ?? FLOOR_PROGRAMS[curBld!])?.[idx]?.title ?? '';
           button.setAttribute('aria-label', `${floorLabel(idx)} ${title}`);
           button.title = `${floorLabel(idx)} · ${title}`;
           button.addEventListener('click', () => cb.onFloor(idx));

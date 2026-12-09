@@ -1,3 +1,5 @@
+import { initRoster, roster } from './roster.mjs';
+import { initAcceptance, handleAcceptance } from './acceptance.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -12,6 +14,9 @@ import { startTelemetryCollector } from './telemetry-collector.mjs';
 import { handleIncidents } from './incidents.mjs';
 import { queryOrders, streamOrderCsv } from './order-query.mjs';
 import { snapshot } from './backup.mjs';
+import { handleInspections, initInspections } from './inspections.mjs';
+import { readTrend } from './trends.mjs';
+import { shiftSummary } from './shift.mjs';
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -20,13 +25,13 @@ function field(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail(400, '请检查必填字段和内容长度');
   return value.trim();
 }
-async function payload(req) {
+async function payload(req, limit = 16384) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') fail(415, '需要 JSON 请求');
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 16384) fail(413, '提交内容过长');
+    if (size > limit) fail(413, '提交内容过长');
     chunks.push(chunk);
   }
   try {
@@ -48,6 +53,9 @@ export function orderService(filename = orderFile(), server) {
       const connection = new DatabaseSync(filename);
       try {
         connection.exec('PRAGMA busy_timeout=3000; ' + orderSchema);
+        initRoster(connection);
+        initInspections(connection);
+        initAcceptance(connection);
         registry = createAssetRegistry(connection);
         telemetry = createTelemetryStore(connection, {registry});
         collector = startTelemetryCollector(telemetry);
@@ -63,7 +71,12 @@ export function orderService(filename = orderFile(), server) {
     const match = /^\/api\/work-orders(?:\/([a-zA-Z0-9-]+))?$/.exec(path);
     const operations = /^\/api\/(assets|incidents)(?:\/[^/]+(?:\/(?:history|claim))?)?$/.exec(path);
     const snapshotRoute = path === '/api/telemetry/snapshot';
-    if (!match && !operations && !snapshotRoute) return next();
+    const inspectionRoute = /^\/api\/inspections(?:\/[\w-]+)?$/.test(path);
+    const shiftRoute = path === '/api/shift-summary';
+    const trendRoute = path === '/api/telemetry/history';
+    const acceptanceRoute = /^\/api\/acceptance(?:\/(?:preview|confirm))?$/.test(path);
+    const rosterRoute = path === '/api/duty-roster';
+    if (!rosterRoute && !acceptanceRoute && !match && !operations && !snapshotRoute && !inspectionRoute && !shiftRoute && !trendRoute) return next();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     try {
@@ -87,10 +100,22 @@ export function orderService(filename = orderFile(), server) {
         if(!health.configured || !health.connected) fail(503,'常驻采集尚未连接');
         return res.end(JSON.stringify(telemetry.modelSnapshot(health.source)));
       }
-      if (operations) {
+      if (rosterRoute) {
+        const body = req.method === 'POST' ? await payload(req, 1024 * 1024) : {};
+        const staff = user.role === 'admin' ? await accounts.dutyStaff() : [];
+        return res.end(JSON.stringify(roster(await database(),user,staff,req.method,params,body)));
+      }
+      if (shiftRoute || trendRoute) {
+        if (req.method !== 'GET') fail(405,'接口只支持读取');
         const db = await database();
-        const body = ['POST','PATCH'].includes(req.method) ? await payload(req) : {};
+        return res.end(JSON.stringify(shiftRoute ? shiftSummary(db,params) : readTrend(db,params.get('modelId'))));
+      }
+      if (operations || inspectionRoute || acceptanceRoute) {
+        const db = await database();
+        const body = ['POST','PATCH'].includes(req.method) ? await payload(req, path === '/api/acceptance/preview' ? 262144 : undefined) : {};
         const context = {db,registry,user,req,res,path,params,body,health:collector.status()};
+        if (acceptanceRoute) return handleAcceptance(context);
+        if (inspectionRoute) return handleInspections(context);
         return operations[1] === 'assets' ? handleAssets(context) : handleIncidents(context);
       }
       if (match[1] === 'backup-history') {
@@ -142,7 +167,7 @@ export function orderService(filename = orderFile(), server) {
         const row = (await database()).prepare('SELECT data FROM orders WHERE id=?').get(match[1]);
         if (!row) fail(404, '工单不存在');
         const order = JSON.parse(row.data);
-        if (order.eventId) order.currentModelId = registry.get(order.assetId)?.modelId || null;
+        if (order.eventId || order.physicalId) order.currentModelId = registry.get(order.assetId)?.modelId || null;
         return res.end(JSON.stringify(order));
       }
       if (!(req.method === 'POST' && !match[1] || req.method === 'PATCH' && match[1])) fail(405, '请求方法无效');
@@ -162,6 +187,7 @@ export function orderService(filename = orderFile(), server) {
             if (!event.assetId) fail(409, '事件发生时尚未绑定实物资产');
             Object.assign(body, {assetId:event.assetId, source:event.source, eventKey:'incident:'+event.id,title:event.title,startedAtMs:event.startedAtMs});
           } else if (typeof body.eventKey === 'string' && body.eventKey.startsWith('incident:')) fail(400, '请使用共享事件编号派单');
+          if (typeof body.eventKey === 'string' && body.eventKey.startsWith('inspection:')) fail(400,'请从巡检检查项派单');
           const assetId = field(body.assetId, 160), source = field(body.source, 160);
           const eventKey = field(body.eventKey, 240), title = field(body.title, 240);
           const owner = field(body.owner, 80), note = field(body.note, 1000);

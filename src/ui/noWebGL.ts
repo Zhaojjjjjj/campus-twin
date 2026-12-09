@@ -39,7 +39,7 @@ export function mountNoWebGL() {
   const home = document.createElement('main');
   home.className = 'no-webgl-home';
   home.innerHTML =
-    '<h1>智谷科创园运维工作台</h1><p>当前浏览器无法显示三维场景。仍可按设备位置查询和交接工单。</p><nav aria-label="工作台入口"><button data-tab="search">搜索设备</button><button data-tab="assets">实物资产</button><button data-tab="incidents">共享事件</button><button data-tab="orders">交接台账</button></nav><h2>当前位置</h2><p data-position role="status"></p>';
+    '<h1>智谷科创园运维工作台</h1><p>当前浏览器无法显示三维场景。仍可按设备位置查询和交接工单。</p><nav aria-label="工作台入口"><button data-tab="search">搜索设备</button><button data-tab="assets">实物资产</button><button data-tab="incidents">共享事件</button><button data-tab="orders">交接台账</button></nav><h2>当前位置</h2><p data-position role="status"></p><button data-return hidden>返回共享事件</button><button data-trend hidden>历史趋势</button>';
   root.append(home);
   function read() {
     return location.hash
@@ -52,6 +52,14 @@ export function mountNoWebGL() {
     const asset = view.target.kind === 'asset' ? store.assets.get(view.target.id) : undefined;
     const building = CAMPUS.buildings.find(b => b.id === view.buildingId);
     const room = view.target.kind === 'room' ? view.target.id : asset?.roomName;
+    const back = home.querySelector<HTMLButtonElement>('[data-return]')!;
+    const origin=asset && workspace.getReturnSection(asset.id);
+    back.hidden = origin!=='acceptance' && origin!=='incidents' && origin!=='inspections';
+    back.textContent = origin==='acceptance' ? '返回现场验收' : origin==='inspections' ? '返回巡检项' : '返回共享事件';
+    back.onclick = () => { if(asset) workspace.returnToResults(asset.id,back); };
+    const trend = home.querySelector<HTMLButtonElement>('[data-trend]')!;
+    trend.hidden = asset?.type!=='sensor';
+    trend.onclick = () => { if(asset) workspace.openTrend(asset.id,trend); };
     home.querySelector('[data-position]')!.textContent = [
       building?.name ?? '园区总览',
       view.floorIdx == null ? '' : view.floorIdx + 1 + 'F',
@@ -97,7 +105,7 @@ export function mountNoWebGL() {
         });
     },
     beforeOpen: () => (document.activeElement instanceof HTMLElement ? document.activeElement : undefined),
-    onOriginChange() {}
+    onOriginChange:render
   });
   for (const button of home.querySelectorAll<HTMLButtonElement>('[data-tab]'))
     button.onclick = () => workspace.open(button.dataset.tab as WorkspaceSection, button);

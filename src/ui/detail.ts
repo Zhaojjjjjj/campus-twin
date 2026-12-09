@@ -15,6 +15,7 @@ export interface DetailButton {
 export interface DetailNavigation {
   returnLabel?: string;
   onReturn?: () => void;
+  onTrend?: () => void;
   onShare: () => void;
 }
 
@@ -54,6 +55,7 @@ interface DetailRefs {
   close: HTMLButtonElement;
   navigation: HTMLElement;
   returnResult: HTMLButtonElement;
+  trend: HTMLButtonElement;
   share: HTMLButtonElement;
   id: HTMLElement;
   location: HTMLElement;
@@ -138,6 +140,7 @@ function createRefs(el: HTMLElement): DetailRefs {
       <button type="button" class="icon-btn d-close" aria-label="关闭设备详情" title="关闭设备详情">${icon('close')}</button>
       <nav class="d-navigation" aria-label="位置导航" hidden>
         <button type="button" class="btn d-return" hidden></button>
+        <button type="button" class="btn d-trend" hidden>历史趋势</button>
         <button type="button" class="btn d-share">分享位置</button>
       </nav>
     </div>
@@ -168,7 +171,7 @@ function createRefs(el: HTMLElement): DetailRefs {
   const get = <T extends HTMLElement = HTMLElement>(selector: string): T => el.querySelector<T>(selector)!;
   return {
     typeIcon: get('.d-type-icon'), type: get('.d-type'), name: get('.d-heading h2'), close: get('.d-close'),
-    navigation: get('.d-navigation'), returnResult: get('.d-return'), share: get('.d-share'),
+    navigation: get('.d-navigation'), returnResult: get('.d-return'), share: get('.d-share'), trend: get('.d-trend'),
     id: get('.d-id code'), location: get('.d-location span'), status: get('.d-status'), statusIcon: get('.d-status-icon'),
     statusText: get('.d-status-text'), source: get('.d-source'), health: get('.d-health'), updated: get('.d-updated'), updatedLabel: get('.d-updated-label'),
     summaryToggle: get('.d-summary-toggle'), primaryState: get('.d-primary-state'), scroll: get('.d-scroll'),
@@ -281,6 +284,7 @@ function installEvents(el: HTMLElement): void {
       return;
     }
     if (button === view.refs.returnResult) { view.navigation?.onReturn?.(); return; }
+    if (button === view.refs.trend) { view.navigation?.onTrend?.(); return; }
     if (button === view.refs.share) { view.navigation?.onShare(); return; }
     const index = Number(button.dataset.act);
     const action = view.buttons[index];
@@ -398,6 +402,7 @@ export function renderDetail(
   current.closed = false;
   const { refs } = current;
   refs.navigation.hidden = !navigation;
+  refs.trend.hidden = !navigation?.onTrend;
   refs.returnResult.hidden = !navigation?.returnLabel || !navigation.onReturn;
   setText(refs.returnResult, navigation?.returnLabel ?? '');
   const pendingScroll = current.scrollFrame !== undefined;

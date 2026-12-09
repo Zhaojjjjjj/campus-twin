@@ -10,8 +10,8 @@ export function createAssetRegistry(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS asset_model_binding ON physical_assets(json_extract(data,'$.modelId')) WHERE json_extract(data,'$.modelId')<>'';
     CREATE TABLE IF NOT EXISTS asset_changes(seq INTEGER PRIMARY KEY,assetId TEXT NOT NULL,changedAt TEXT NOT NULL,changedBy TEXT NOT NULL,reason TEXT NOT NULL,snapshot TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS asset_history_lookup ON asset_changes(assetId,seq)`);
-  const parse = row => (row ? JSON.parse(row.data) : null);
-  const get = id => parse(db.prepare('SELECT data FROM physical_assets WHERE id=?').get(id));
+  const parse = (row) => (row ? JSON.parse(row.data) : null);
+  const get = (id) => parse(db.prepare('SELECT data FROM physical_assets WHERE id=?').get(id));
   function save(id, input, actor) {
     const creating = !id;
     if (creating) id = input.id ?? randomUUID();
@@ -48,7 +48,7 @@ export function createAssetRegistry(db) {
         bad(400, '请填写名称，并成对填写来源和外部编号');
       const reason = input.reason ?? '';
       if (typeof reason !== 'string' || reason.length > 500) bad(400, '变更说明无效');
-      if (previous && attributes.every(k => asset[k] === previous[k])) {
+      if (previous && attributes.every((k) => asset[k] === previous[k])) {
         db.exec('COMMIT');
         return previous;
       }
@@ -78,17 +78,58 @@ export function createAssetRegistry(db) {
       parse(
         db.prepare('SELECT data FROM physical_assets WHERE source=? AND externalId=?').get(source, externalId)
       ),
-    history: id =>
+    history: (id) =>
       db
         .prepare(
           'SELECT changedAt,changedBy,reason,snapshot FROM asset_changes WHERE assetId=? ORDER BY seq DESC'
         )
         .all(id)
-        .map(e => ({ ...e, snapshot: JSON.parse(e.snapshot) }))
+        .map((e) => ({ ...e, snapshot: JSON.parse(e.snapshot) }))
   };
 }
 
-export function handleAssets({ registry, user, req, res, path, body }) {
+function assetPage(db, params) {
+  const page = Number(params.get('page') || 1);
+  const floor = params.get('floor');
+  const binding = params.get('binding') || '';
+  const query = params.get('q') || '';
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    query.length > 512 ||
+    (floor && (!/^\d+$/.test(floor) || Number(floor) < 1 || Number(floor) > 1000)) ||
+    !['', 'bound', 'unbound'].includes(binding)
+  )
+    bad(400, '资产筛选条件无效');
+  const clauses = [],
+    args = [];
+  if (floor) {
+    clauses.push("json_extract(data,'$.floorIdx')=?");
+    args.push(Number(floor) - 1);
+  }
+  if (params.get('building')) {
+    clauses.push("json_extract(data,'$.buildingId')=?");
+    args.push(params.get('building'));
+  }
+  if (binding)
+    clauses.push("coalesce(json_extract(data,'$.modelId'),'')" + (binding === 'bound' ? "!=''" : "=''"));
+  for (const word of query.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
+    clauses.push(`instr(lower(id||' '||source||' '||externalId||' '||json_extract(data,'$.name')||' '||
+      json_extract(data,'$.buildingId')||' '||coalesce((json_extract(data,'$.floorIdx')+1)||'F','')||' '||
+      json_extract(data,'$.roomId')||' '||json_extract(data,'$.modelId')),?)>0`);
+    args.push(word);
+  }
+  const condition = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+  const total = db.prepare('SELECT count(*) AS n FROM physical_assets' + condition).get(...args).n;
+  const actualPage = Math.min(page, Math.max(1, Math.ceil(total / 20)));
+  const assets = db
+    .prepare('SELECT data FROM physical_assets' + condition + ' ORDER BY id LIMIT 20 OFFSET ?')
+    .all(...args, (actualPage - 1) * 20)
+    .map((row) => JSON.parse(row.data));
+  return { assets, total, page: actualPage };
+}
+
+export function handleAssets({ db, registry, user, req, res, path, body, params }) {
   const match = /^\/api\/assets(?:\/([^/]+)(?:\/(history))?)?$/.exec(path);
   if (!match) bad(404, '资产接口不存在');
   const [, id, suffix] = match;
@@ -102,7 +143,7 @@ export function handleAssets({ registry, user, req, res, path, body }) {
   if (req.method === 'GET') {
     if (key && !registry.get(key)) bad(404, '资产不存在');
     data = !key
-      ? { assets: registry.list(), role: user.role }
+      ? { ...(params.has('page') ? assetPage(db, params) : { assets: registry.list() }), role: user.role }
       : suffix
         ? { history: registry.history(key) }
         : { asset: registry.get(key) };

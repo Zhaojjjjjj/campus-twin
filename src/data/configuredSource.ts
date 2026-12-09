@@ -1,4 +1,5 @@
 import { DATA_SOURCE } from '../config/campus';
+import { configurationError } from '../config/runtime';
 import { store } from './store';
 import { MockTwinSource } from './mockSource';
 import { WsTwinSource, RestTwinSource, UnavailableTwinSource } from './remoteSource';
@@ -6,6 +7,7 @@ import { compileAssetMapping, type CompiledAssetMapping } from './assetMapping';
 import type { TwinSource } from './types';
 
 export function configuredSource(): TwinSource {
+  if (configurationError) return new UnavailableTwinSource('unknown', configurationError);
   let compiledAssetMapping: CompiledAssetMapping | undefined;
   let sourceConfigError: string | undefined;
   if (DATA_SOURCE.assetMapping !== undefined) {

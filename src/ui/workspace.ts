@@ -1,6 +1,10 @@
+import { mountAcceptance, type AcceptanceDraft } from './acceptance';
+import { mountInspections, type InspectionSelection } from './inspections';
+import { mountTrends } from './trends';
+import { mountShiftSummary } from './shiftSummary';
 import { watchOverdueIncidents } from './incidentReminder';
 import { mountAssetRegistry } from './assetRegistry';
-import { mountIncidentLedger } from './incidentLedger';
+import { mountIncidentLedger, type IncidentView } from './incidentLedger';
 import { mountMappingChecklist } from './mappingChecklist';
 import type { AssetMappingConfig } from '../data/assetMapping';
 import { createOrderPane } from './orders';
@@ -11,7 +15,7 @@ import { ASSET_TYPE_NAME, floorLabel, type AssetFreshness, type AssetInfo, type 
 import { presentDataQuality, presentStatus } from './dataQuality';
 import { withSpatialHash, type SpatialViewV1 } from '../navigation';
 
-export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events' | 'orders' | 'mapping' | 'incidents' | 'assets';
+export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events' | 'orders' | 'mapping' | 'incidents' | 'assets' | 'inspections' | 'trends' | 'shift' | 'acceptance';
 
 export interface WorkspaceOptions {
   buildings: readonly { id: string; name: string; floors: number }[];
@@ -34,11 +38,12 @@ export interface WorkspaceOptions {
   onOriginChange(): void;
 }
 
-type ResultSection = 'search' | 'events' | 'orders';
-interface ResultOrigin { section: ResultSection; resultId: string; assetId: string; scrollTop: number }
+type ResultSection = 'search' | 'events' | 'orders' | 'incidents' | 'inspections' | 'acceptance';
+interface ResultOrigin { section: ResultSection; resultId: string; assetId: string; scrollTop: number; incidentView?:IncidentView }
 
 export interface Workspace {
   open(section: WorkspaceSection, opener?: HTMLElement): void;
+  openTrend(assetId:string, opener?:HTMLElement):void;
   getReturnSection(assetId: string): ResultSection | undefined;
   returnToResults(assetId: string, opener?: HTMLElement): void;
   clearOrigin(): void;
@@ -92,6 +97,10 @@ function reconcile(list: HTMLElement, rows: readonly HTMLElement[]): void {
 
 /** A single lazy native modal; no device state is copied into the workspace. */
 export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): Workspace {
+  const acceptanceDraft: AcceptanceDraft = {text:'', inspected:new Set()};
+  let trendId = '';
+  let inspectionSelection:InspectionSelection | undefined;
+  const incidentView:IncidentView = {offset:0, filter:'all', id:''};
   let orders: ReturnType<typeof createOrderPane>;
   let stopOperations: (()=>void) | undefined;
   let dialog: HTMLDialogElement | undefined;
@@ -513,6 +522,11 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     }
   };
 
+  const openOrder = (id:string) => { showSection('orders'); void orders.list('',id); };
+  const loginFor = (next:WorkspaceSection) => {
+    showSection('orders');
+    orders.login(() => { if (section==='orders' && dialog?.open) showSection(next); });
+  };
   const render = (pane: WorkspaceSection): void => {
     if (pane === 'search') renderSearch();
     else if (pane === 'bookmarks') renderBookmarks();
@@ -521,11 +535,39 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     else if (pane === 'events') renderEvents();
     else if (pane === 'assets') {
       stopOperations?.();
-      stopOperations=mountAssetRegistry($('#workspace-pane-assets'),options.assets,id=>navigate(()=>options.locateAsset(id)),()=>showSection('orders'));
+      stopOperations=mountAssetRegistry($('#workspace-pane-assets'),options.assets,id=>navigate(()=>options.locateAsset(id)),()=>loginFor('assets'));
+    } else if (pane === 'acceptance') {
+      stopOperations?.();
+      stopOperations = mountAcceptance($('#workspace-pane-acceptance'), acceptanceDraft, () => loginFor(pane),
+        modelId => navigate(() => {
+          options.locateAsset(modelId);
+          origin = { section:'acceptance',resultId:modelId,assetId:modelId,scrollTop:0 };
+          options.onOriginChange();
+        }));
     } else if (pane === 'incidents') {
       stopOperations?.();
       stopOperations=mountIncidentLedger($('#workspace-pane-incidents'),event=>{showSection('orders');void orders.draft(event);},
-        id=>{showSection('orders');void orders.list('',id);},()=>showSection('orders'));
+        openOrder,()=>loginFor('incidents'),incidentView,(eventId,modelId)=>navigate(()=>{
+          options.locateAsset(modelId);
+          origin={section:'incidents',resultId:eventId,assetId:modelId,scrollTop:0,incidentView:{...incidentView}};
+          options.onOriginChange();
+        }),options.assets);
+    } else if (pane === 'inspections' || pane === 'shift' || pane === 'trends') {
+      stopOperations?.();
+      const node = $('#workspace-pane-'+pane);
+      if (pane==='inspections') {
+        stopOperations=mountInspections(node,options.buildings,()=>loginFor(pane),openOrder,inspectionSelection,
+          (planId,modelId)=>navigate(()=>{
+            options.locateAsset(modelId);
+            origin={section:'inspections',resultId:planId,assetId:modelId,scrollTop:0};
+            options.onOriginChange();
+          }));
+      }
+      if (pane==='trends') stopOperations=mountTrends(node,options.assets,trendId,()=>loginFor(pane));
+      if (pane==='shift') stopOperations=mountShiftSummary(node,()=>loginFor(pane),id=>{
+        Object.assign(incidentView,{id,offset:0,filter:'all',pinned:true});
+        showSection('incidents');
+      },openOrder);
     }
   };
   const showSection = (next: WorkspaceSection): void => {
@@ -568,6 +610,10 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         <button type="button" id="workspace-tab-orders" data-workspace-section="orders" aria-controls="workspace-pane-orders" aria-pressed="false">交接台账</button>
         <button type="button" id="workspace-tab-assets" data-workspace-section="assets" aria-controls="workspace-pane-assets" aria-pressed="false">实物资产</button>
         <button type="button" id="workspace-tab-incidents" data-workspace-section="incidents" aria-controls="workspace-pane-incidents" aria-pressed="false">共享事件</button>
+        <button type="button" id="workspace-tab-inspections" data-workspace-section="inspections" aria-controls="workspace-pane-inspections" aria-pressed="false">巡检计划</button>
+        <button type="button" id="workspace-tab-trends" data-workspace-section="trends" aria-controls="workspace-pane-trends" aria-pressed="false">历史趋势</button>
+        <button type="button" id="workspace-tab-shift" data-workspace-section="shift" aria-controls="workspace-pane-shift" aria-pressed="false">排班与交接</button>
+        <button type="button" id="workspace-tab-acceptance" data-workspace-section="acceptance" aria-controls="workspace-pane-acceptance" aria-pressed="false">现场验收</button>
         <button type="button" id="workspace-tab-mapping" data-workspace-section="mapping" aria-controls="workspace-pane-mapping" aria-pressed="false">接入核对</button>
       </nav>
       <section id="workspace-pane-search" class="workspace-pane workspace-search-pane" data-workspace-pane="search" aria-labelledby="workspace-tab-search">
@@ -599,8 +645,12 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         <div class="workspace-list-scroll"><ul class="workspace-list" id="workspace-event-list" aria-label="会话事件列表"></ul><p class="workspace-empty" id="workspace-event-empty"></p></div>
         <footer class="workspace-pagination" aria-label="会话事件分页"><button type="button" class="workspace-button" id="workspace-event-prev">上一页</button><span id="workspace-event-page" class="workspace-event-page-label" aria-live="polite"></span><button type="button" class="workspace-button" id="workspace-event-next">下一页</button></footer>
       </section>
+      <section id="workspace-pane-inspections" class="workspace-pane order-pane" data-workspace-pane="inspections" aria-labelledby="workspace-tab-inspections" hidden></section>
+      <section id="workspace-pane-trends" class="workspace-pane order-pane" data-workspace-pane="trends" aria-labelledby="workspace-tab-trends" hidden></section>
+      <section id="workspace-pane-shift" class="workspace-pane order-pane" data-workspace-pane="shift" aria-labelledby="workspace-tab-shift" hidden></section>
       <section id="workspace-pane-assets" class="workspace-pane order-pane" data-workspace-pane="assets" aria-labelledby="workspace-tab-assets" hidden></section>
       <section id="workspace-pane-incidents" class="workspace-pane order-pane" data-workspace-pane="incidents" aria-labelledby="workspace-tab-incidents" hidden></section>
+      <section id="workspace-pane-acceptance" class="workspace-pane order-pane" data-workspace-pane="acceptance" aria-labelledby="workspace-tab-acceptance" hidden></section>
       <section id="workspace-pane-mapping" class="workspace-pane order-pane" data-workspace-pane="mapping" aria-labelledby="workspace-tab-mapping" hidden></section>
       <section id="workspace-pane-orders" class="workspace-pane order-pane" data-workspace-pane="orders" aria-labelledby="workspace-tab-orders" hidden></section>`;
     root.append(dialog);
@@ -613,7 +663,10 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
           origin = { section: 'orders', assetId: id, resultId: orderId, scrollTop: 0 };
           options.onOriginChange();
         }
-      }), () => options.events.history);
+      }), () => options.events.history,(planId,orderId)=>{
+        inspectionSelection={planId,orderId};
+        showSection('inspections');
+      });
     $('#simulate-sensor').addEventListener('click', () => options.simulateSensor(), { signal: listeners.signal });
     search = new AssetSearch(options.assets.values());
     const signal = listeners.signal;
@@ -743,10 +796,21 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       const primary = $(target);
       (visible(primary) ? primary : $<HTMLButtonElement>(`#workspace-tab-${next}`)).focus({ preventScroll: true });
     },
+    openTrend(assetId, opener) { trendId=assetId; this.open('trends',opener); },
     getReturnSection(assetId) { return origin?.assetId === assetId ? origin.section : undefined; },
     returnToResults(assetId, opener) {
       if (destroyed || !origin || origin.assetId !== assetId) return;
       const saved = origin;
+      if (saved.section==='acceptance') { this.open('acceptance', opener); return; }
+      if (saved.section==='inspections') {
+        inspectionSelection={planId:saved.resultId,modelId:saved.assetId};
+        this.open('inspections',opener); return;
+      }
+      if (saved.section==='incidents') {
+        Object.assign(incidentView,saved.incidentView,{id:saved.resultId,pinned:true});
+        this.open('incidents',opener);
+        return;
+      }
       this.open(saved.section, opener); // Reconcile from current data before looking up the stable ID.
       if (saved.section === 'orders') {
         void orders.list('', saved.resultId);
@@ -789,6 +853,9 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       visibleEvents.clear();
     }
   };
-  disposers.push(watchOverdueIncidents(root,button=>workspace.open('incidents',button)));
+  disposers.push(watchOverdueIncidents(root,button=>{
+    Object.assign(incidentView,{offset:0,filter:'overdue',id:'',pinned:false});
+    workspace.open('incidents',button);
+  }));
   return workspace;
 }

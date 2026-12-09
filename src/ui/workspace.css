@@ -1,3 +1,7 @@
+#workspace-dialog .sensor-trend { margin: 8px 0 16px; }
+#workspace-dialog .sensor-trend svg { width: 100%; display: block; background: #f1f4ed; }
+#workspace-dialog .sensor-trend div { display: flex; justify-content: space-between; }
+#workspace-dialog [data-item-detail] { margin-top: 12px; }
 /* A quiet ledger over the spatial model, using the workbench's stone / forest tokens. */
 #workspace-dialog {
   width: min(820px, calc(100vw - 32px));
@@ -31,7 +35,7 @@
 #workspace-dialog .workspace-close { display: grid; place-items: center; flex: 0 0 40px; width: 40px; height: 40px; padding: 8px; border: 0; border-radius: 6px; background: transparent; }
 #workspace-dialog .workspace-close svg { width: 22px; height: 22px; }
 #workspace-dialog .workspace-close:hover { background: var(--surface-hover, #f1f1e9); }
-#workspace-dialog .workspace-tabs { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); padding: 0 24px; border-bottom: 1px solid var(--line, #dedfd5); }
+#workspace-dialog .workspace-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 0 24px; border-bottom: 1px solid var(--line, #dedfd5); }
 #workspace-dialog .workspace-tabs button { position: relative; min-width: 0; min-height: 44px; padding: 10px 6px; border: 0; background: transparent; color: var(--text-dim, #68756b); font-size: 13px; white-space: nowrap; }
 #workspace-dialog .workspace-tabs button:hover { color: var(--accent, #2d5948); background: var(--surface-hover, #f1f1e9); }
 #workspace-dialog .workspace-tabs button[aria-pressed="true"] { color: var(--accent, #2d5948); font-weight: 600; }
@@ -196,6 +200,7 @@
 
 #workspace-dialog .backup-history-filters, #workspace-dialog .order-date-range { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px; margin: 6px 0 10px; }
 
+#workspace-dialog .order-pane .workspace-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #workspace-dialog .incident-row { display: block; width: 100%; margin: 4px 0; text-align: left; }
 
 .incident-reminder {
