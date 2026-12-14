@@ -179,6 +179,7 @@ function loadWorkspace(): Promise<Workspace> {
       getState: id => store.getState(id),
       getFreshness: id => store.getFreshness(id),
       getHealth: () => store.sourceHealth,
+      getSourceLabel: () => store.sourceLabel,
       onState: cb => store.onAny(() => cb()),
       onFreshness: cb => store.onFreshness(cb),
       onHealth: cb => store.onHealth(cb),
@@ -193,17 +194,18 @@ function loadWorkspace(): Promise<Workspace> {
       locateIfc(buildingId, globalId) {
         const building = buildingById.get(buildingId);
         const component = building && buildingComponents(building.cfg).get(globalId);
-        if (!building || !component) { hud.notice('当前场景版本中没有该构件，请刷新园区'); return; }
+        if (!building || !component) { hud.notice('当前场景版本中没有该构件，请刷新园区'); return false; }
         const floor = component.floor;
-        applySpatialView({ ...captureSpatialView(), buildingId, level:floor === null ? 'building' : 'floor',
-          floorIdx:floor ?? undefined, exploded:false, target:{kind:'overview'} });
         const objects = floor === null ? building.pickMeshes : building.loadFloor(floor).imported?.children;
         const mesh = objects?.find(o => o.userData.ifcPick);
-        if (!(mesh instanceof THREE.Mesh)) return;
+        if (!(mesh instanceof THREE.Mesh)) { hud.notice('当前场景中没有该 IFC 构件的可定位几何'); return false; }
+        applySpatialView({ ...captureSpatialView(), buildingId, level:floor === null ? 'building' : 'floor',
+          floorIdx:floor ?? undefined, exploded:false, target:{kind:'overview'} });
         selection.box.copy(componentBounds(mesh, component)).expandByScalar(0.05);
         selection.visible = focusedIfc = true;
         resetView();
         hud.notice([component.name || component.type, component.tag, globalId].filter(Boolean).join(' · '));
+        return true;
       },
       applyView: next => { applySpatialView(next); },
       beforeOpen: () => hud.prepareWorkspace(),
@@ -462,8 +464,8 @@ function focusRoom(id: string) {
 }
 function frameRoom(id: string, duration = .75, viewport?: FrameViewport) {
   if (mode !== 'floor' || !currentBuilding) return;
-  const plan = currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan;
-  const room = plan.rooms.find((entry: PlannedRoom) => entry.id === id);
+  const plan = currentBuilding.floors[currentFloor]?.group.userData.interiorPlan as InteriorPlan | undefined;
+  const room = plan?.rooms.find((entry: PlannedRoom) => entry.id === id);
   if (!room) return;
   const b = currentBuilding.cfg, y = currentFloor * b.floorH;
   const target = new THREE.Vector3(b.x + (room.x0 + room.x1) / 2, y + 1, b.z + (room.z0 + room.z1) / 2);
@@ -595,12 +597,21 @@ function closeAssetDetail() {
   detailReturnRoom = '';
   applySpatialView({ ...captureSpatialView(), target: returnRoom ? { kind: 'room', id: returnRoom } : { kind: 'overview' } });
 }
-function showAssetDetail(id: string) {
+function showAssetDetail(id: string): boolean {
   const info = store.assets.get(id);
-  if (!info) return;
+  const building = info && buildingById.get(info.buildingId);
+  if (!info || !building || !Number.isInteger(info.floorIdx) || info.floorIdx < 0 || info.floorIdx >= building.cfg.floors) {
+    hud.notice(`无法定位设备 ${id}：资产或楼层登记无效。`);
+    return false;
+  }
   const explicitFloor = mode === 'floor' && currentBuilding?.cfg.id === info.buildingId;
-  applySpatialView({ ...captureSpatialView(), level: explicitFloor ? 'floor' : 'building', buildingId: info.buildingId,
+  const result = applySpatialView({ ...captureSpatialView(), level: explicitFloor ? 'floor' : 'building', buildingId: info.buildingId,
     floorIdx: explicitFloor ? currentFloor : undefined, target: { kind: 'asset', id }, exploded: false });
+  if (result.view.target.kind !== 'asset' || result.view.target.id !== id) {
+    hud.notice(result.warning ?? `无法定位设备 ${id}，已保留当前空间。`);
+    return false;
+  }
+  return true;
 }
 
 function clearSelection() {
@@ -699,7 +710,7 @@ initPicking(engine, () => {
   if (!currentBuilding) return [];
   if (mode === 'building' && !exploded) return currentBuilding.pickMeshes;
   return [
-    ...currentBuilding.floors.filter(f => f.group.visible).flatMap(f => f.imported ? [f.interior, f.imported] : [f.interior]),
+    ...currentBuilding.floors.flatMap(f => f?.group.visible ? (f.imported ? [f.interior, f.imported] : [f.interior]) : []),
     ...currentBuilding.group.children.filter(c => c.name.startsWith('elevator-cab-') && c.visible)
   ];
 }, {
@@ -752,7 +763,7 @@ initPicking(engine, () => {
 
 window.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || document.querySelector('dialog[open]') ||
-    (event.target as HTMLElement)?.closest('input, textarea, select, [contenteditable="true"]')) return;
+    (event.target instanceof Element && event.target.closest('input, textarea, select, button, a[href], area[href], summary, [role="button"], [role="link"], [contenteditable]:not([contenteditable="false"])'))) return;
   if (event.key === '/') {
     event.preventDefault();
     workspace.open('search');

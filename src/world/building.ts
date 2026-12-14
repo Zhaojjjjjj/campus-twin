@@ -13,7 +13,7 @@ export type BuildingMode = 'campus' | 'building' | 'floor';
 export interface BuildingBuild {
   cfg: BuildingCfg;
   group: THREE.Group;
-  floors: FloorBuild[];
+  floors: (FloorBuild | undefined)[];
   loadFloor(index: number): FloorBuild;
   elevatorIds: string[];
   pickMeshes: THREE.Object3D[];
@@ -36,7 +36,7 @@ export function buildBuilding(
   group.position.set(cfg.x, 0, cfg.z);
   const facade = buildFacade(cfg);
   group.add(facade.group);
-  const floors: FloorBuild[] = new Array(cfg.floors);
+  const floors: (FloorBuild | undefined)[] = new Array(cfg.floors);
   const loadedOrder: number[] = [];
   const floorCacheLimit = 2;
   let statusEnabled = false, exceptionsOnly = false;
@@ -72,7 +72,7 @@ export function buildBuilding(
         onEvict?.(evicted);
         group.remove(evicted.group);
         evicted.dispose();
-        floors[candidate] = undefined as unknown as FloorBuild;
+        floors[candidate] = undefined;
       }
       loadedOrder.splice(index, 1);
     }

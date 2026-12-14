@@ -12,7 +12,7 @@ import { AssetSearch, type AssetSearchFilters } from '../data/search';
 import type { ViewBookmark, ViewBookmarks } from '../data/bookmarks';
 import type { SessionEvent, SessionEvents } from '../data/events';
 import { ASSET_TYPE_NAME, floorLabel, type AssetFreshness, type AssetInfo, type AssetState, type SourceHealth } from '../data/types';
-import { presentDataQuality, presentStatus } from './dataQuality';
+import { presentDataQuality, presentSourceHealth, presentStatus } from './dataQuality';
 import { withSpatialHash, type SpatialViewV1 } from '../navigation';
 
 export type WorkspaceSection = 'search' | 'bookmarks' | 'share' | 'events' | 'orders' | 'mapping' | 'incidents' | 'assets' | 'inspections' | 'trends' | 'shift' | 'acceptance';
@@ -23,6 +23,7 @@ export interface WorkspaceOptions {
   getState(id: string): AssetState | undefined;
   getFreshness(id: string): AssetFreshness;
   getHealth(): SourceHealth;
+  getSourceLabel(): string;
   onState(cb: () => void): () => void;
   onFreshness(cb: (id: string, freshness: AssetFreshness) => void): () => void;
   onHealth(cb: (health: SourceHealth) => void): () => void;
@@ -31,8 +32,8 @@ export interface WorkspaceOptions {
   bookmarks: ViewBookmarks;
   events: SessionEvents;
   getView(): SpatialViewV1;
-  locateAsset(id: string): void;
-  locateIfc?(building: string, globalId: string): void;
+  locateAsset(id: string): boolean;
+  locateIfc?(building: string, globalId: string): boolean;
   applyView(view: SpatialViewV1): void;
   /** Close mobile navigation/tooltips and return a visible focus-restoration target. */
   beforeOpen(): HTMLElement | undefined;
@@ -139,6 +140,12 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
   const qualitySummary = (quality: ReturnType<typeof presentQuality>, includeStatus: boolean): string =>
     [includeStatus ? `设备当前数据：${quality.statusLabel}` : '', quality.syncLabel, quality.freshnessLabel,
       quality.sourceLabel, quality.sourceError].filter(Boolean).join(' · ');
+  const refreshSourceStatus = (): void => {
+    if (!dialog) return;
+    const health = options.getHealth();
+    const status = presentSourceHealth(health).sourceLabel;
+    setText($('#workspace-source-status'), `数据来源：${options.getSourceLabel()} · ${status}${health.error ? ` · ${health.error}` : ''}`);
+  };
   const setQualityTime = (label: HTMLElement, time: HTMLTimeElement, timestamp: ReturnType<typeof presentQuality>['timestamp']): void => {
     setText(label, timestamp.label);
     setText(time, timestamp.clock ?? '');
@@ -231,24 +238,37 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     dialog.close();
     if (restore) restoreFocus();
   };
-  const navigate = (action: () => void, assetTarget = true): void => {
-    action();
+  const reportLocateFailure = (assetId: string): void => {
+    const feedback = dialog?.querySelector<HTMLElement>('#workspace-return-feedback');
+    if (!feedback) return;
+    setText(feedback, `无法定位设备 ${assetId}，当前列表和结果上下文已保留。`);
+    feedback.hidden = false;
+  };
+  const tryLocateAsset = (assetId: string): boolean => {
+    if (options.locateAsset(assetId)) return true;
+    reportLocateFailure(assetId);
+    return false;
+  };
+  const navigate = (action: () => boolean | void, assetTarget = true): boolean => {
+    if (action() === false) return false;
     close(!assetTarget);
     if (assetTarget) {
       const detailClose = root.querySelector<HTMLElement>('#detail .d-close');
       if (visible(detailClose)) detailClose.focus({ preventScroll: true });
       else restoreFocus();
     }
+    return true;
   };
   const activateResult = (pane: ResultSection, resultId: string, assetId: string): void => {
     const list = $(pane === 'search' ? '#workspace-search-list' : '#workspace-event-list');
     const next: ResultOrigin = { section: pane, resultId, assetId, scrollTop: list.parentElement!.scrollTop };
     navigate(() => {
-      options.locateAsset(assetId);
+      if (!tryLocateAsset(assetId)) return false;
       // Locating may clear the previous selection/origin. Bind the newly activated result afterwards,
       // including same-asset activations, without remounting its inspector.
       origin = next;
       options.onOriginChange();
+      return true;
     });
   };
   const schedule = (pane: WorkspaceSection): void => {
@@ -537,24 +557,30 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     else if (pane === 'events') renderEvents();
     else if (pane === 'assets') {
       stopOperations?.();
-      stopOperations = mountAssetRegistry($('#workspace-pane-assets'), options.assets, id => navigate(() => options.locateAsset(id)),
-        () => loginFor('assets'), options.locateIfc ? (building, guid) => navigate(() => options.locateIfc!(building, guid), false) : undefined,
+      stopOperations = mountAssetRegistry($('#workspace-pane-assets'), options.assets, id => navigate(() => tryLocateAsset(id)),
+        () => loginFor('assets'), options.locateIfc ? (building, guid) => navigate(() => {
+          const located = options.locateIfc!(building, guid);
+          if (!located) reportLocateFailure(guid);
+          return located;
+        }, false) : undefined,
         requestedIfc, () => { requestedIfc = undefined; });
     } else if (pane === 'acceptance') {
       stopOperations?.();
       stopOperations = mountAcceptance($('#workspace-pane-acceptance'), acceptanceDraft, () => loginFor(pane),
         modelId => navigate(() => {
-          options.locateAsset(modelId);
+          if (!tryLocateAsset(modelId)) return false;
           origin = { section:'acceptance',resultId:modelId,assetId:modelId,scrollTop:0 };
           options.onOriginChange();
+          return true;
         }));
     } else if (pane === 'incidents') {
       stopOperations?.();
       stopOperations=mountIncidentLedger($('#workspace-pane-incidents'),event=>{showSection('orders');void orders.draft(event);},
         openOrder,()=>loginFor('incidents'),incidentView,(eventId,modelId)=>navigate(()=>{
-          options.locateAsset(modelId);
+          if (!tryLocateAsset(modelId)) return false;
           origin={section:'incidents',resultId:eventId,assetId:modelId,scrollTop:0,incidentView:{...incidentView}};
           options.onOriginChange();
+          return true;
         }),options.assets);
     } else if (pane === 'inspections' || pane === 'shift' || pane === 'trends') {
       stopOperations?.();
@@ -562,9 +588,10 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       if (pane==='inspections') {
         stopOperations=mountInspections(node,options.buildings,()=>loginFor(pane),openOrder,inspectionSelection,
           (planId,modelId)=>navigate(()=>{
-            options.locateAsset(modelId);
+            if (!tryLocateAsset(modelId)) return false;
             origin={section:'inspections',resultId:planId,assetId:modelId,scrollTop:0};
             options.onOriginChange();
+            return true;
           }));
       }
       if (pane==='trends') stopOperations=mountTrends(node,options.assets,trendId,()=>loginFor(pane));
@@ -603,7 +630,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     // Only static interface copy is HTML. Catalog names, events, links and notices use textContent/value.
     dialog.innerHTML = `
       <header class="workspace-header">
-        <div><p class="workspace-eyebrow">空间工具</p><h2>空间工作台</h2><p id="workspace-return-feedback" role="status" aria-live="polite" hidden></p></div>
+        <div><p class="workspace-eyebrow">空间工具</p><h2>空间工作台</h2><p id="workspace-source-status" class="workspace-source-status" role="status" aria-live="polite"></p><p id="workspace-return-feedback" role="status" aria-live="polite" hidden></p></div>
         <button type="button" class="workspace-close" aria-label="关闭空间工作台"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </header>
       <nav class="workspace-tabs" aria-label="工作台栏目">
@@ -658,15 +685,17 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       <section id="workspace-pane-mapping" class="workspace-pane order-pane" data-workspace-pane="mapping" aria-labelledby="workspace-tab-mapping" hidden></section>
       <section id="workspace-pane-orders" class="workspace-pane order-pane" data-workspace-pane="orders" aria-labelledby="workspace-tab-orders" hidden></section>`;
     root.append(dialog);
+    refreshSourceStatus();
     mountMappingChecklist($('#workspace-pane-mapping'), options.assets, options.mapping, options.getFreshness,
       () => options.getHealth().kind === 'mock' ? '模拟数据' : options.getHealth().kind);
     orders = createOrderPane($('#workspace-pane-orders'), options.assets, () => options.getHealth().kind,
       (id, orderId) => navigate(() => {
-        options.locateAsset(id);
+        if (!tryLocateAsset(id)) return false;
         if (orderId) {
           origin = { section: 'orders', assetId: id, resultId: orderId, scrollTop: 0 };
           options.onOriginChange();
         }
+        return true;
       }), () => options.events.history,(planId,orderId)=>{
         inspectionSelection={planId,orderId};
         showSection('inspections');
@@ -772,7 +801,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     }, { signal });
     disposers.push(options.onState(() => schedule('search')),
       options.onFreshness(id => scheduleQuality(id)),
-      options.onHealth(() => scheduleQuality()),
+      options.onHealth(() => { refreshSourceStatus(); scheduleQuality(); }),
       options.bookmarks.onChange(() => schedule('bookmarks')),
       options.events.onChange(event => {
         if (event.kind === 'incident' && event.resolvedAtMs) void orders.recover(event);

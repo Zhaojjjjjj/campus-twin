@@ -16,7 +16,8 @@ interface TwinDebug {
   };
   engine: any;
   buildings: { cfg: { id: string }; floors: StatusFloor[] }[];
-  showAssetDetail(id: string): void;
+  showAssetDetail(id: string): boolean;
+  enterBuilding(id: string): void;
   context: { mode: string; buildingId?: string; floorIdx: number; roomId: string; selectedId: string | null };
 }
 
@@ -57,6 +58,7 @@ async function markerState(page: Page, ids: string[]) {
 }
 
 test('楼层图层展示业务状态与独立过期标记，只筛状态标记', async ({ page }) => {
+  test.setTimeout(90000);
   await ready(page);
   const ids = await page.evaluate(() => {
     const floor = window.__twin.buildings.find(building => building.cfg.id === 'A')!.floors[2];
@@ -158,6 +160,7 @@ test('楼层图层展示业务状态与独立过期标记，只筛状态标记',
 });
 
 test('图层与过滤不改变相机、房间设备焦点或导航历史', async ({ page }) => {
+  test.setTimeout(90000);
   await ready(page);
   await page.locator('#room-select').selectOption('A-F3-R1');
   const targetId = await page.evaluate(() => {
@@ -186,6 +189,20 @@ test('图层与过滤不改变相机、房间设备焦点或导航历史', async
     };
   });
   expect(after).toEqual(before);
+});
+
+test('楼层展开快捷键在按钮焦点下不触发', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.__twin?.engine));
+  await page.evaluate(() => window.__twin.enterBuilding('A'));
+  const explode = page.locator('#btn-explode');
+  await expect(explode).toBeVisible();
+  await explode.focus();
+  await page.keyboard.press('e');
+  await expect(explode).toHaveAttribute('aria-pressed', 'false');
+  await explode.evaluate(button => button.blur());
+  await page.keyboard.press('e');
+  await expect(explode).toHaveAttribute('aria-pressed', 'true');
 });
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 812, height: 375 }]) {

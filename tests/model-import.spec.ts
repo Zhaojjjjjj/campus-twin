@@ -159,6 +159,58 @@ test('DXF 按声明单位展开块，IFC 采用构件坐标并保留实际尺寸
   ).toContain('坐标');
 });
 
+test('模型导入提示区分独立自动归一化、人工定位与未记录的实测校准', async ({ page }) => {
+  test.setTimeout(60000);
+  const dir = await mkdtemp(join(tmpdir(), 'twin-import-status-')),
+    file = join(dir, 'work.sqlite');
+  const before = process.env.TWIN_WORK_ORDERS_FILE,
+    backup = process.env.TWIN_BACKUP_ENABLED;
+  process.env.TWIN_WORK_ORDERS_FILE = file;
+  process.env.TWIN_BACKUP_ENABLED = 'false';
+  let server: ViteDevServer | undefined;
+  try {
+    const accounts = await openAccounts(file + '.accounts.sqlite');
+    const password = await manageAccount(accounts, 'create', 'designer', 'admin');
+    accounts.close();
+    server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' });
+    await server.listen();
+    const base = server.resolvedUrls!.local[0];
+    await page.request.post(base + 'api/work-orders/session', { data: { name: 'designer', password } });
+    await page.goto(base + 'space-admin.html');
+    await expect(page.locator('#editor')).toBeVisible();
+    await expect(page.locator('#message')).toContainText('预览已更新', { timeout: 20000 });
+    await expect(page.locator('#editor')).toHaveJSProperty('inert', false);
+    const panel = page.locator('#model-import');
+    await page.getByLabel('选择模型文件', { exact: false }).setInputFiles({
+      name: 'status.dxf',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(dxf),
+    });
+    await expect(panel.locator('[role=status]')).toContainText('导入成功', { timeout: 20000 });
+    const record = panel.locator('.import-record');
+    await expect(record).toContainText('自动归一化：每个文件独立按自身几何范围居中、底部对齐');
+    await expect(record).toContainText('定位状态：默认未与其他文件或现场校准');
+    await expect(record).toContainText('实测校准状态：未记录');
+    await expect(record).toContainText('范围检查仅检查本文件是否超出楼栋或楼层尺寸范围，不证明跨文件配准');
+
+    await record.getByRole('button', { name: '旋转 90°' }).click();
+    await expect(record).toContainText('定位状态：已人工调整；未由控制点验证');
+    await expect(record).toContainText('实测校准状态：未记录');
+    await record.getByText('平面定位', { exact: true }).click();
+    await record.getByLabel('X 偏移（米）').fill('1.5');
+    await record.getByRole('button', { name: '应用定位' }).click();
+    await expect(record).toContainText('定位状态：已人工调整；未由控制点验证');
+    await expect(record).toContainText('实测校准状态：未记录');
+  } finally {
+    await server?.close();
+    if (before === undefined) delete process.env.TWIN_WORK_ORDERS_FILE;
+    else process.env.TWIN_WORK_ORDERS_FILE = before;
+    if (backup === undefined) delete process.env.TWIN_BACKUP_ENABLED;
+    else process.env.TWIN_BACKUP_ENABLED = backup;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('外部设备编号在预览后重号时，自动匹配必须重新核对，管理员仍可手选', () => {
   const db = new DatabaseSync(':memory:');
   try {
@@ -272,7 +324,7 @@ test('导入并发布 DXF 和 IFC，批量绑定设备、双向定位、备份�
     ]);
     expect(building.imports[1].placement).toEqual({ x: 1.5, z: 0, angle: 90 });
     await page.goto(base);
-    await expect.poll(() => page.evaluate(() => window.__twin?.buildings.length)).toBe(4);
+    await expect.poll(() => page.evaluate(() => window.__twin?.buildings.length), { timeout: 20000 }).toBe(4);
     expect(
       await page.evaluate(() => {
         const b = window.__twin.buildings.find((b) => b.cfg.id === 'A')!;

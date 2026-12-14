@@ -22,7 +22,7 @@ export function mountAssetRegistry(
   models: ReadonlyMap<string, AssetInfo>,
   locate: (id: string) => void,
   login: () => void,
-  locateIfc?: (building: string, guid: string) => void,
+  locateIfc?: (building: string, guid: string) => boolean,
   requestedIfc?: {building: string; globalId: string},
   openedIfc?: () => void
 ) {

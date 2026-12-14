@@ -66,7 +66,16 @@ export function importPanel(
         ' 个三角面';
       if (model.format === 'IFC') stats.textContent += model.components
         ? ' · ' + model.components.length + ' 个可绑定构件' : ' · 重新导入可读取构件编号';
-      row.append(caption, stats);
+      const provenance = document.createElement('p');
+      provenance.textContent = [
+        '自动归一化：每个文件独立按自身几何范围居中、底部对齐。',
+        model.placement
+          ? '定位状态：已人工调整；未由控制点验证。'
+          : '定位状态：默认未与其他文件或现场校准。',
+        '实测校准状态：未记录。',
+        '范围检查仅检查本文件是否超出楼栋或楼层尺寸范围，不证明跨文件配准。',
+      ].join(' ');
+      row.append(caption, stats, provenance);
       if (model.warnings.length) {
         const info = document.createElement('details'),
           label = document.createElement('summary');
