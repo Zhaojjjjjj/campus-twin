@@ -44,13 +44,16 @@ export async function manageAccount(db, action, name, role) {
 }
 
 export function accountService(filename) {
-  let connection;
+  let connection, closed = false;
   const attempts = new Map();
   const tokenFrom = req => (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1) || '';
   const cookie = (req, value, seconds) => `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${req.socket.encrypted || process.env.TWIN_SECURE_COOKIE === '1' ? '; Secure' : ''}`;
   async function database() {
+    if (closed) throw new Error('账号服务已关闭');
     connection ??= openAccounts(filename).catch(error => { connection = undefined; throw error; });
-    return connection;
+    const db = await connection;
+    if (closed) throw new Error('账号服务已关闭');
+    return db;
   }
   async function current(req) {
     const token = tokenFrom(req);
@@ -86,7 +89,15 @@ export function accountService(filename) {
     return (await database()).prepare("SELECT name FROM accounts WHERE role IN ('operator','admin') ORDER BY name")
       .all().map(row => row.name);
   }
-  return { current, login, logout, dutyStaff };
+  let closing;
+  function close() {
+    if (closing) return closing;
+    closed = true;
+    attempts.clear();
+    closing = Promise.resolve(connection).then(db => { db?.close(); connection = undefined; });
+    return closing;
+  }
+  return { current, login, logout, dutyStaff, initialize: database, close };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

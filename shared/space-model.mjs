@@ -1,6 +1,10 @@
+import { calibrateModel } from './model-calibration.mjs';
+
 // The space API and the importer share the same geometry budget and metre-based envelope.
 export const maxModelValues = 450000;
 export const ifcGuid = /^[0-3][A-Za-z0-9_$]{21}$/;
+const sha256 = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const close = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-6;
 function validComponents(model) {
   if (model.components === undefined) return true;
   if (model.format !== 'IFC' || !Array.isArray(model.components)) return false;
@@ -29,7 +33,7 @@ function validComponents(model) {
 export function modelBounds(model) {
   const min = [Infinity, Infinity, Infinity],
     max = [-Infinity, -Infinity, -Infinity];
-  const { x = 0, z = 0, angle = 0 } = model.placement ?? {};
+  const { x = 0, z = 0, angle = 0, elevation = 0 } = model.placement ?? {};
   const rad = (angle * Math.PI) / 180,
     c = Math.cos(rad),
     s = Math.sin(rad);
@@ -45,7 +49,115 @@ export function modelBounds(model) {
       max[2] = Math.max(max[2], pz);
     }
   }
+  min[1] += elevation;
+  max[1] += elevation;
   return { min, max };
+}
+function provenanceError(model) {
+  const record = model.provenance;
+  if (record === undefined) return;
+  if (
+    !record ||
+    !sha256(record.sha256) ||
+    !Number.isSafeInteger(record.size) ||
+    record.size < 1 ||
+    record.size > 12 * 1024 * 1024 ||
+    record.fileName !== model.fileName ||
+    record.format !== model.format ||
+    !Number.isFinite(record.unitScale) ||
+    record.unitScale <= 0 ||
+    typeof record.axisMapping !== 'string' ||
+    !record.axisMapping.trim() ||
+    record.axisMapping.length > 120 ||
+    !Array.isArray(record.normalizedOrigin) ||
+    record.normalizedOrigin.length !== 3 ||
+    !record.normalizedOrigin.every(Number.isFinite) ||
+    !sha256(record.geometrySha256)
+  )
+    return '模型来源记录无效';
+}
+function calibrationError(model) {
+  const evidence = model.calibration;
+  if (evidence === undefined) return;
+  if (!model.provenance) return '校准证据缺少模型来源记录';
+  if (
+    !evidence ||
+    !Array.isArray(evidence.points) ||
+    !Number.isFinite(evidence.tolerance) ||
+    evidence.tolerance <= 0 ||
+    !evidence.placement ||
+    !['x', 'z', 'angle', 'elevation'].every((key) => Number.isFinite(evidence.placement[key]))
+  )
+    return '校准记录无效';
+  let fit;
+  try {
+    fit = calibrateModel(evidence.points, evidence.tolerance);
+  } catch (error) {
+    return '控制点校准无效：' + error.message;
+  }
+  if (!['x', 'z', 'angle', 'elevation'].every((key) => close(evidence.placement[key], fit.placement[key])))
+    return '校准记录与重新计算结果不一致';
+  if (
+    !Array.isArray(evidence.residuals) ||
+    evidence.residuals.length !== fit.residuals.length ||
+    !evidence.residuals.every((value, index) => close(value, fit.residuals[index])) ||
+    !close(evidence.rms, fit.rms) ||
+    !close(evidence.maxResidual, fit.maxResidual) ||
+    evidence.withinTolerance !== fit.withinTolerance
+  )
+    return '校准残差记录无效';
+  if (
+    evidence.fileSha256 !== model.provenance.sha256 ||
+    evidence.geometrySha256 !== model.provenance.geometrySha256
+  )
+    return '校准证据与当前导入文件不一致，请重新校准';
+  const placement = model.placement ?? { x: 0, z: 0, angle: 0, elevation: 0 };
+  if (!['x', 'z', 'angle', 'elevation'].every((key) => close(placement[key] ?? 0, fit.placement[key])))
+    return '校准证据与当前定位不一致，请重新校准';
+}
+// A signature survives only when the published record carries the same evidence and the same fit.
+function sameEvidence(evidence, previous) {
+  return Boolean(
+    previous &&
+      typeof previous.actor === 'string' &&
+      previous.actor.trim() &&
+      Number.isSafeInteger(previous.at) &&
+      previous.at > 0 &&
+      JSON.stringify(evidence.points) === JSON.stringify(previous.points) &&
+      close(evidence.tolerance, previous.tolerance) &&
+      ['x', 'z', 'angle', 'elevation'].every((key) => close(evidence.placement?.[key], previous.placement?.[key])) &&
+      evidence.fileSha256 === previous.fileSha256 &&
+      evidence.geometrySha256 === previous.geometrySha256,
+  );
+}
+// The server recomputes the fit; it keeps the previous signature only for evidence already published under it.
+export function signModelCalibration(model, actor, at = Date.now(), previous) {
+  const evidence = model.calibration;
+  if (!evidence) return model;
+  if (typeof actor !== 'string' || !actor.trim() || actor.length > 80) throw new Error('签认账号无效');
+  const fit = calibrateModel(evidence.points, evidence.tolerance);
+  const placement = model.placement ?? { x: 0, z: 0, angle: 0, elevation: 0 };
+  if (!['x', 'z', 'angle', 'elevation'].every((key) => close(placement[key] ?? 0, fit.placement[key])))
+    throw new Error('校准结果与当前定位不一致');
+  if (
+    !model.provenance ||
+    evidence.fileSha256 !== model.provenance.sha256 ||
+    evidence.geometrySha256 !== model.provenance.geometrySha256
+  )
+    throw new Error('校准证据与当前导入文件不一致');
+  const next = {
+    ...evidence,
+    ...fit,
+    fileSha256: model.provenance.sha256,
+    geometrySha256: model.provenance.geometrySha256,
+  };
+  const unchanged = sameEvidence(next, previous);
+  model.calibration = {
+    ...next,
+    actor: unchanged ? previous.actor : actor,
+    at: unchanged ? previous.at : at,
+  };
+  return model;
 }
 export function modelError(models, b) {
   if (models === undefined) return;
@@ -71,9 +183,15 @@ export function modelError(models, b) {
       m.placement !== undefined &&
       (!m.placement ||
         ![m.placement.x, m.placement.z, m.placement.angle].every(Number.isFinite) ||
-        Math.abs(m.placement.angle) > 360)
+        Math.abs(m.placement.angle) > 360 ||
+        (m.placement.elevation !== undefined &&
+          (!Number.isFinite(m.placement.elevation) || Math.abs(m.placement.elevation) > 1000)))
     )
       return '模型定位无效';
+    const originError = provenanceError(m);
+    if (originError) return originError;
+    const evidenceError = calibrationError(m);
+    if (evidenceError) return evidenceError;
     targets.add(m.floor);
     if (
       !Array.isArray(m.lines) ||

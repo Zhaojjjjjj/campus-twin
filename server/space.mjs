@@ -1,4 +1,4 @@
-import { modelError, buildingComponents } from '../shared/space-model.mjs';
+import { modelError, buildingComponents, signModelCalibration } from '../shared/space-model.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -210,6 +210,80 @@ function impacts(db, previous, draft) {
       type: oldAssets.get(asset.modelId).type,
     }));
 }
+function importSummary(model) {
+  return {
+    floor: model.floor,
+    fileName: model.fileName,
+    format: model.format,
+    sha256: model.provenance?.sha256 ?? null,
+    geometrySha256: model.provenance?.geometrySha256 ?? null,
+    unitScale: model.provenance?.unitScale ?? null,
+    placement: model.placement
+      ? {
+          x: model.placement.x,
+          z: model.placement.z,
+          angle: model.placement.angle,
+          elevation: model.placement.elevation ?? 0,
+        }
+      : null,
+    calibration: model.calibration
+      ? {
+          placement: model.calibration.placement,
+          rms: model.calibration.rms,
+          maxResidual: model.calibration.maxResidual,
+          withinTolerance: model.calibration.withinTolerance,
+        }
+      : null,
+  };
+}
+function importsReview(db, previous, draft) {
+  const key = (floor) => (floor === null ? 'appearance' : 'floor:' + floor);
+  const label = (floor) => (floor === null ? '整栋外观' : floor + 1 + 'F');
+  const oldMap = new Map((previous?.building.imports ?? []).map((m) => [key(m.floor), m]));
+  const newMap = new Map((draft.building.imports ?? []).map((m) => [key(m.floor), m]));
+  const added = [],
+    removed = [],
+    changed = [];
+  for (const [slot, model] of newMap)
+    if (!oldMap.has(slot))
+      added.push({ floor: model.floor, fileName: model.fileName, label: label(model.floor) });
+  for (const [slot, model] of oldMap)
+    if (!newMap.has(slot))
+      removed.push({ floor: model.floor, fileName: model.fileName, label: label(model.floor) });
+  for (const [slot, model] of newMap) {
+    const old = oldMap.get(slot);
+    if (old && JSON.stringify(importSummary(old)) !== JSON.stringify(importSummary(model)))
+      changed.push({ floor: model.floor, fileName: model.fileName, label: label(model.floor) });
+  }
+  const touched = new Set(
+    [...added, ...removed, ...changed].map((entry) =>
+      entry.floor === null ? 'appearance' : 'floor:' + entry.floor,
+    ),
+  );
+  const guids = new Set();
+  for (const [slot, model] of [...oldMap, ...newMap])
+    if (touched.has(slot))
+      for (const component of model.components ?? [])
+        if (component?.globalId) guids.add(component.globalId);
+  let affectedIfcAssets = [];
+  if (guids.size && db.prepare("SELECT 1 FROM sqlite_master WHERE name='physical_assets'").get()) {
+    affectedIfcAssets = db
+      .prepare(
+        "SELECT data FROM physical_assets WHERE json_extract(data,'$.buildingId')=? AND json_extract(data,'$.ifcGlobalId')<>''",
+      )
+      .all(draft.building.id)
+      .map((row) => JSON.parse(row.data))
+      .filter((asset) => guids.has(asset.ifcGlobalId))
+      .map((asset) => ({
+        id: asset.id,
+        name: asset.name,
+        ifcGlobalId: asset.ifcGlobalId,
+        modelId: asset.modelId,
+        revision: asset.revision,
+      }));
+  }
+  return { added, removed, changed, affectedIfcAssets };
+}
 function review(db, previous, draft) {
   const before = new Map(previous?.assets.map((a) => [a.id, a]));
   const after = new Map(draft.assets.map((a) => [a.id, a]));
@@ -235,7 +309,13 @@ function review(db, previous, draft) {
   const roomChanges = [...new Set([...from.keys(), ...to.keys()])]
     .filter((id) => from.get(id) !== to.get(id))
     .map((id) => ({ id, from: from.get(id), to: to.get(id) }));
-  return { ...draft, impacts: impacts(db, previous, draft), devices, roomChanges };
+  return {
+    ...draft,
+    impacts: impacts(db, previous, draft),
+    imports: importsReview(db, previous, draft),
+    devices,
+    roomChanges,
+  };
 }
 export function manageSpace(db, user, method, action, body) {
   if (user.role !== 'admin') fail(403, '仅管理员可管理园区空间');
@@ -275,6 +355,13 @@ export function manageSpace(db, user, method, action, body) {
     if (action === 'draft') {
       const b = body.building;
       if (b?.id !== id) fail(400, '楼栋编号不一致');
+      const published = new Map((previous?.building.imports ?? []).map((m) => [m.floor, m]));
+      try {
+        for (const model of b.imports ?? [])
+          signModelCalibration(model, user.name, Date.now(), published.get(model.floor)?.calibration);
+      } catch (error) {
+        fail(400, error.message);
+      }
       validate(b, buildings);
       const revision = (previous?.revision ?? 0) + 1;
       const reserved = compile(b, body.assets, previous, revision);

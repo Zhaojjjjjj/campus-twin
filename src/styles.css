@@ -649,7 +649,11 @@ svg { display: block; flex-shrink: 0; }
   .workbench[data-mode='floor'] { --floor-column: 1; --floor-controls: clamp(240px, 32vw, 280px); }
   .workbench[data-mode='floor'] .scene-top { top: calc(var(--header-h) + 4px); right: auto; width: var(--floor-controls); max-height: calc(100dvh - var(--header-h) - var(--footer-h) - 124px); grid-template-rows: minmax(0, 1fr) auto; gap: 4px; }
   .workbench[data-mode='floor'] .scene-heading { min-height: 0; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; pointer-events: auto; scrollbar-width: thin; }
-  .workbench[data-mode='floor'] .room-view { max-width: 100%; }
+  .workbench[data-mode='floor'] .room-focus-meta { display: none; }
+  .workbench[data-mode='floor'] .room-view { display: flex; flex-wrap: nowrap; width: 100%; max-width: 100%; padding-inline: 2px; gap: 2px; }
+  .workbench[data-mode='floor'] .room-view select { flex: 1; min-width: 0; max-width: none; }
+  .workbench[data-mode='floor'] .room-back { width: 44px; min-width: 44px; justify-content: center; padding: 0; }
+  .workbench[data-mode='floor'] .room-back span { display: none; }
   .workbench[data-mode='floor'] .view-tools { gap: 2px; padding: 3px; }
   .workbench[data-mode='floor'] .view-tools .tool-button { width: 44px; padding: 8px; }
   .workbench[data-mode='floor'] .view-tools .tool-button span,

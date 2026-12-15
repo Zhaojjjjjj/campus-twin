@@ -106,12 +106,12 @@ async function performBackup(source, policy, now, observed) {
   return { status, day, path, removed };
 }
 
-async function executeBackupProcess(source, actor = null) {
+async function executeBackupProcess(source, actor = null, env = process.env) {
   const args = [fileURLToPath(import.meta.url)];
   if (actor) args.push('--retry-as', actor);
   const code = await new Promise(resolveCode => {
     const child = spawn(process.execPath, args, {
-      env: { ...process.env, TWIN_WORK_ORDERS_FILE: source }, stdio: ['ignore', 'inherit', 'inherit']
+      env: { ...process.env, ...env, TWIN_WORK_ORDERS_FILE: source }, stdio: ['ignore', 'inherit', 'inherit']
     });
     child.on('error', error => console.error('自动备份进程启动失败：', error.message));
     child.once('close', resolveCode);
@@ -138,13 +138,13 @@ export async function retryFailedBackup(source, failureKey, actor) {
 }
 
 // Snapshotting and verification run outside the HTTP event loop.
-export function scheduleBackups(server) {
+export function scheduleBackups(server, {filename, env = process.env} = {}) {
   if (!server) return;
   let policy;
-  try { policy = backupPolicy(); }
+  try { policy = backupPolicy(env); }
   catch (error) { console.error('自动备份配置无效：', error.message); return; }
   if (!policy.enabled) return;
-  const source = resolve(orderFile());
+  const source = resolve(filename ?? env.TWIN_WORK_ORDERS_FILE ?? orderFile());
   let running = false, completedDay;
   function tick() {
     const day = backupDay(new Date(), policy.hour);
@@ -152,14 +152,16 @@ export function scheduleBackups(server) {
     try { if (!lstatSync(source, { throwIfNoEntry: false })) return; }
     catch (error) { console.error('检查工单数据库失败：', error.message); void reportSchedulerFailure(source, backupProblem(error)); return; }
     running = true;
-    void executeBackupProcess(source).then(code => {
+    void executeBackupProcess(source, null, env).then(code => {
       if (code === 0) completedDay = day;
     }).catch(error => console.error('自动备份任务异常：', error.message)).finally(() => { running = false; });
   }
   const timer = setInterval(tick, 60_000);
   timer.unref();
-  server.once('close', () => clearInterval(timer));
+  const stop = () => { clearInterval(timer); server.removeListener('listening', tick); };
+  server.once('close', stop);
   if (server.listening) tick(); else server.once('listening', tick);
+  return stop;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

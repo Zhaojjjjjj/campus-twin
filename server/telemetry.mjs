@@ -1,3 +1,4 @@
+import { initNotifications, enqueueNotification } from './notifications.mjs';
 import { randomUUID } from 'node:crypto';
 import { createTrendWriter } from './trends.mjs';
 import { createAssetRegistry } from './assets.mjs';
@@ -14,6 +15,7 @@ export function createTelemetryStore(
     state TEXT NOT NULL, seq INTEGER, ts REAL, activeId TEXT, seenMs INTEGER NOT NULL, PRIMARY KEY(source,identity));
     CREATE TABLE IF NOT EXISTS incident_moments(seq INTEGER PRIMARY KEY,eventId TEXT NOT NULL,atMs INTEGER NOT NULL,status TEXT NOT NULL,deviceMs INTEGER);
     CREATE INDEX IF NOT EXISTS event_moments ON incident_moments(eventId,seq)`);
+  initNotifications(db);
   const recordTrend = createTrendWriter(db);
   const read = db.prepare('SELECT * FROM telemetry_devices WHERE source=? AND identity=?');
   const put =
@@ -74,6 +76,8 @@ export function createTelemetryStore(
       const time = Math.max(now(), previous?.seenMs ?? 0);
       const merged = { ...(previous ? JSON.parse(previous.state) : {}), ...state };
       let event = previous?.activeId ? getEvent(db, previous.activeId) : null;
+      const priorSeverity = event?.highestSeverity;
+      const priorEventId = event?.id;
       if (state.status && event?.status !== state.status && (state.status !== 'online' || event)) {
         const severity = state.status === 'alarm' ? 'alarm' : state.status === 'online' ? 'info' : 'warning';
         if (!event) {
@@ -123,6 +127,7 @@ export function createTelemetryStore(
           'INSERT INTO telemetry_events VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data'
         ).run(event.id, event.createdAtMs, JSON.stringify(event));
       }
+      if (event?.active && (!priorEventId || (priorSeverity !== 'alarm' && event.highestSeverity === 'alarm'))) enqueueNotification(db, event, priorEventId ? 'escalated' : 'opened', time);
       recordTrend(asset, state.metrics, time);
       put.run(
         sourceName,
@@ -135,7 +140,7 @@ export function createTelemetryStore(
         time
       );
       db.exec('COMMIT');
-      return { accepted: true, event };
+      return { accepted: true, event, mapped: Boolean(asset) };
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;

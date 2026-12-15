@@ -1,5 +1,19 @@
 import { maxModelValues, modelBounds, type ImportedModel } from '../../shared/space-model.mjs';
+import { calibrateModel } from '../../shared/model-calibration.mjs';
 import type { BuildingCfg } from '../config/campus';
+
+const hex = (buffer: ArrayBuffer) =>
+  Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, '0')).join('');
+async function sha256(buffer: ArrayBuffer) {
+  return hex(await crypto.subtle.digest('SHA-256', buffer));
+}
+async function geometrySha256(model: ImportedModel) {
+  const buffer = new ArrayBuffer((model.lines.length + model.faces.length) * 8);
+  const values = new Float64Array(buffer);
+  values.set(model.lines);
+  values.set(model.faces, model.lines.length);
+  return sha256(buffer);
+}
 
 function read(file: File, floor: number | null, unit: number): Promise<ImportedModel> {
   if (!/\.(ifc|dxf)$/i.test(file.name)) throw new Error('请选择 .dxf 或 .ifc 文件');
@@ -67,12 +81,21 @@ export function importPanel(
       if (model.format === 'IFC') stats.textContent += model.components
         ? ' · ' + model.components.length + ' 个可绑定构件' : ' · 重新导入可读取构件编号';
       const provenance = document.createElement('p');
+      const calibrationStatus = model.calibration
+        ? model.calibration.actor
+          ? `实测校准状态：计算配准 · ${model.calibration.actor} · ${new Date(model.calibration.at).toLocaleString('zh-CN', { hour12: false })} · RMS ${model.calibration.rms.toFixed(3)} 米 · 最大残差 ${model.calibration.maxResidual.toFixed(3)} 米 · ${model.calibration.withinTolerance ? '在容差内' : '超出容差'}；待现场核验。`
+          : `实测校准状态：计算配准（保存草稿后由服务端签认）；RMS ${model.calibration.rms.toFixed(3)} 米 · 最大残差 ${model.calibration.maxResidual.toFixed(3)} 米 · ${model.calibration.withinTolerance ? '在容差内' : '超出容差'}；待现场核验。`
+        : '实测校准状态：未记录。';
+      const sourceStatus = model.provenance
+        ? `来源：${model.provenance.fileName} · ${(model.provenance.size / 1024).toFixed(1)} KiB · SHA-256 ${model.provenance.sha256.slice(0, 12)}… · 单位 ${model.provenance.unitScale} 米/源单位 · 轴映射 ${model.provenance.axisMapping} · 几何指纹 ${model.provenance.geometrySha256.slice(0, 12)}…。`
+        : '来源记录：旧版导入未记录文件哈希，重新导入后可核对。';
       provenance.textContent = [
+        sourceStatus,
         '自动归一化：每个文件独立按自身几何范围居中、底部对齐。',
         model.placement
           ? '定位状态：已人工调整；未由控制点验证。'
           : '定位状态：默认未与其他文件或现场校准。',
-        '实测校准状态：未记录。',
+        calibrationStatus,
         '范围检查仅检查本文件是否超出楼栋或楼层尺寸范围，不证明跨文件配准。',
       ].join(' ');
       row.append(caption, stats, provenance);
@@ -96,9 +119,16 @@ export function importPanel(
         remove = document.createElement('button');
       rotate.textContent = '旋转 90°';
       remove.textContent = '移除模型';
-      const placement = model.placement ?? { x: 0, z: 0, angle: 0 };
+      const placement = {
+        x: model.placement?.x ?? 0,
+        z: model.placement?.z ?? 0,
+        angle: model.placement?.angle ?? 0,
+        elevation: model.placement?.elevation ?? 0,
+      };
       const applyPlacement = (next: typeof placement) => {
-        model.placement = next;
+        const { elevation: nextElevation, ...flat } = next;
+        model.placement = nextElevation ? { ...flat, elevation: nextElevation } : flat;
+        delete model.calibration;
         changed();
         refresh();
         status.textContent = '模型定位已更新。';
@@ -125,17 +155,92 @@ export function importPanel(
         return input;
       };
       const x = field('X 偏移（米）', placement.x, 120),
-        z = field('Z 偏移（米）', placement.z, 90);
-      const angle = field('绕竖轴旋转（度）', placement.angle, 360);
+        z = field('Z 偏移（米）', placement.z, 90),
+        elevation = field('标高（米）', placement.elevation, 200),
+        angle = field('绕竖轴旋转（度）', placement.angle, 360);
       const apply = document.createElement('button');
       apply.textContent = '应用定位';
       form.append(apply);
       form.onsubmit = (e) => {
         e.preventDefault();
-        applyPlacement({ x: x.valueAsNumber, z: z.valueAsNumber, angle: angle.valueAsNumber });
+        applyPlacement({
+          x: x.valueAsNumber,
+          z: z.valueAsNumber,
+          angle: angle.valueAsNumber,
+          elevation: elevation.valueAsNumber,
+        });
       };
       adjust.append(summary, form);
       row.append(adjust);
+      if (model.provenance) {
+        const calibration = document.createElement('details');
+        const calibrationSummary = document.createElement('summary');
+        calibrationSummary.textContent = '控制点校准';
+        const calibrationForm = document.createElement('form');
+        calibrationForm.className = 'fields';
+        const pointsLabel = document.createElement('label');
+        pointsLabel.textContent = '控制点（每行：源X,源Y,源Z => 目标X,目标Y,目标Z）';
+        const points = document.createElement('textarea');
+        points.rows = 3;
+        points.required = true;
+        points.value = model.calibration
+          ? model.calibration.points
+              .map((point) => point.source.join(',') + ' => ' + point.target.join(','))
+              .join('\n')
+          : '';
+        pointsLabel.append(points);
+        const toleranceLabel = document.createElement('label');
+        toleranceLabel.textContent = '容差（米）';
+        const tolerance = document.createElement('input');
+        tolerance.type = 'number';
+        tolerance.step = 'any';
+        tolerance.min = '0.000001';
+        tolerance.required = true;
+        tolerance.value = String(model.calibration?.tolerance ?? 0.02);
+        toleranceLabel.append(tolerance);
+        const run = document.createElement('button');
+        run.textContent = '计算并应用校准';
+        calibrationForm.append(pointsLabel, toleranceLabel, run);
+        calibrationForm.onsubmit = (event) => {
+          event.preventDefault();
+          try {
+            const parsed = points.value
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const sides = line.split(/=>|->/);
+                if (sides.length !== 2) throw new Error('每行须使用 => 分隔源坐标和目标坐标');
+                const [source, target] = sides.map((side) => {
+                  const values = side.split(',').map((value) => Number(value.trim()));
+                  if (values.length !== 3 || !values.every(Number.isFinite))
+                    throw new Error('控制点坐标须为三个数字');
+                  return values as [number, number, number];
+                });
+                return { source, target };
+              });
+            const fit = calibrateModel(parsed, tolerance.valueAsNumber);
+            model.placement = { ...fit.placement };
+            model.calibration = {
+              points: parsed,
+              tolerance: tolerance.valueAsNumber,
+              ...fit,
+              withinTolerance: fit.withinTolerance === true,
+              fileSha256: model.provenance!.sha256,
+              geometrySha256: model.provenance!.geometrySha256,
+              actor: '',
+              at: 0,
+            };
+            changed();
+            refresh();
+            status.textContent = '校准已计算，保存草稿后由服务端复算并签认。';
+          } catch (error) {
+            status.textContent = (error as Error).message;
+          }
+        };
+        calibration.append(calibrationSummary, calibrationForm);
+        row.append(calibration);
+      }
       remove.onclick = () => {
         const b = current();
         b.imports = b.imports?.filter((m) => m !== model);
@@ -159,6 +264,16 @@ export function importPanel(
       try {
         const model = await read(input, floor, Number(units.value)),
           b = current();
+        model.provenance = {
+          sha256: await sha256(await input.arrayBuffer()),
+          size: input.size,
+          fileName: input.name,
+          format: model.format,
+          unitScale: model.unitScale!,
+          axisMapping: 'X→X · Y→-Z · Z→Y',
+          normalizedOrigin: model.normalizedOrigin!,
+          geometrySha256: await geometrySha256(model),
+        };
         const models = [...(b.imports ?? []).filter((m) => m.floor !== floor), model];
         if (models.reduce((n, m) => n + m.lines.length + m.faces.length, 0) > maxModelValues)
           throw new Error('楼栋导入几何总量超限，请简化后重试');

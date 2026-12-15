@@ -46,6 +46,8 @@ export class ModelGeometry {
       fileName,
       format,
       floor,
+      unitScale: this.scale,
+      normalizedOrigin: origin as [number, number, number],
       lines: this.lines,
       faces: this.faces,
       warnings,

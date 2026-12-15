@@ -16,9 +16,20 @@ interface Impact {
   revision: number;
   type: string;
 }
+interface ImportChange {
+  floor: number | null;
+  fileName: string;
+  label: string;
+}
 interface Draft {
   devices: { added: string[]; removed: string[]; changed: string[] };
   roomChanges: { id: string; from?: string; to?: string }[];
+  imports: {
+    added: ImportChange[];
+    removed: ImportChange[];
+    changed: ImportChange[];
+    affectedIfcAssets: { id: string; name: string; ifcGlobalId: string; modelId: string }[];
+  };
   building: Building;
   assets: AssetInfo[];
   token: string;
@@ -155,6 +166,14 @@ function impactView() {
   const p = document.createElement('p');
   p.textContent = `待发布 v${draft.revision} · ${draft.assets.length} 个设备点位 · ${draft.impacts.length} 项实物绑定需要确认`;
   area.append(p);
+  const imports = draft.imports ?? { added: [], removed: [], changed: [], affectedIfcAssets: [] };
+  const importLine = document.createElement('p');
+  importLine.textContent =
+    `模型变更 · 新增 ${imports.added.length} · 移除 ${imports.removed.length} · 变更 ${imports.changed.length}` +
+    (imports.affectedIfcAssets.length
+      ? ' · 受影响 IFC 绑定 ' + imports.affectedIfcAssets.map((asset) => asset.id).join('、')
+      : '');
+  area.append(importLine);
   const details = document.createElement('details');
   const { added, removed, changed: modified } = draft.devices;
   const caption = document.createElement('summary');
@@ -171,6 +190,17 @@ function impactView() {
   details.addEventListener('toggle', () => {
     if (!details.open || details.children.length > 1) return;
     const text = document.createElement('div');
+    const changes = draft!.imports ?? { added: [], removed: [], changed: [] };
+    for (const [label, list] of [
+      ['新增模型', changes.added],
+      ['移除模型', changes.removed],
+      ['变更模型', changes.changed],
+    ] as const) {
+      if (!list.length) continue;
+      const line = document.createElement('p');
+      line.textContent = label + ' · ' + list.map((model) => model.label + ' ' + model.fileName).join('、');
+      text.append(line);
+    }
     for (const r of draft!.roomChanges) {
       const line = document.createElement('p');
       line.textContent = r.id + ' · ' + (r.from ?? '新增') + ' → ' + (r.to ?? '移除');

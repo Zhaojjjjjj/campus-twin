@@ -16,7 +16,7 @@ export function importedGeometry(model: ImportedModel, buildingId: string) {
   const group = new THREE.Group();
   group.name = 'imported-' + model.format + '-' + model.fileName;
   if (model.placement) {
-    group.position.set(model.placement.x, 0, model.placement.z);
+    group.position.set(model.placement.x, model.placement.elevation ?? 0, model.placement.z);
     group.rotation.y = THREE.MathUtils.degToRad(model.placement.angle);
   }
   function geometry(values: number[]) {

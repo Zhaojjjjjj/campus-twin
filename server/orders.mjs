@@ -1,3 +1,4 @@
+import { notificationPolicy, startNotificationWorker, notificationAdministration } from './notifications.mjs';
 import { ifcBindings } from './ifc-bindings.mjs';
 import { modelLocation } from './model-location.mjs';
 import { initSpace, manageSpace, publishedSpace } from './space.mjs';
@@ -44,9 +45,10 @@ async function payload(req, limit = 16384) {
   fail(400, '提交内容无效');
 }
 
-export function orderService(filename = orderFile(), server) {
+export function orderService(filename = orderFile(), server, { env = process.env } = {}) {
+  const policy = notificationPolicy(env);
   const accounts = accountService(filename + '.accounts.sqlite');
-  let db, registry, telemetry, collector, closed = false;
+  let db, registry, telemetry, collector, stopNotifications, closing, closed = false;
   async function database() {
     if (db) return db;
     const { DatabaseSync } = await import('node:sqlite');
@@ -62,19 +64,30 @@ export function orderService(filename = orderFile(), server) {
         initAcceptance(connection);
         registry = createAssetRegistry(connection);
         telemetry = createTelemetryStore(connection, {registry});
-        collector = startTelemetryCollector(telemetry);
+        collector = startTelemetryCollector(telemetry, env);
+        stopNotifications = startNotificationWorker(connection, policy);
         db = connection;
       } catch (error) { connection.close(); throw error; }
     }
     return db;
   }
-  if (process.env.TWIN_TELEMETRY_URL) void database().catch(error => console.error('遥测采集启动失败', error.message));
-  server?.once('close', () => { closed = true; collector?.stop(); db?.close(); });
-  return async (req, res, next) => {
+  if (env.TWIN_TELEMETRY_URL) void database().catch(error => console.error('遥测采集启动失败', error.message));
+  function close() {
+    if (closing) return closing;
+    closed = true; collector?.stop();
+    closing = (async () => { await stopNotifications?.(); db?.close(); db = undefined; await accounts.close(); })();
+    return closing;
+  }
+  server?.once('close', () => {
+    void close().catch(() => console.error(JSON.stringify({ type: 'order-service-close-failed' })));
+  });
+  const middleware = async (req, res, next) => {
     const path = (req.url ?? '').split('?')[0];
     const match = /^\/api\/work-orders(?:\/([a-zA-Z0-9-]+))?$/.exec(path);
     const operations = /^\/api\/(assets|incidents)(?:\/[^/]+(?:\/(?:history|claim))?)?$/.exec(path);
     const snapshotRoute = path === '/api/telemetry/snapshot';
+    const diagnosticRoute = path === '/api/telemetry/diagnostics';
+    const notificationRoute = path === '/api/notifications';
     const inspectionRoute = /^\/api\/inspections(?:\/[\w-]+)?$/.test(path);
     const shiftRoute = path === '/api/shift-summary';
     const trendRoute = path === '/api/telemetry/history';
@@ -82,7 +95,7 @@ export function orderService(filename = orderFile(), server) {
     const ifcRoute = path === '/api/ifc-bindings';
     const rosterRoute = path === '/api/duty-roster';
     const spaceRoute = /^\/api\/space(?:\/(?:manage|draft|publish))?$/.test(path);
-    if (!ifcRoute && !spaceRoute && !rosterRoute && !acceptanceRoute && !match && !operations && !snapshotRoute && !inspectionRoute && !shiftRoute && !trendRoute) return next();
+    if (!diagnosticRoute && !notificationRoute && !ifcRoute && !spaceRoute && !rosterRoute && !acceptanceRoute && !match && !operations && !snapshotRoute && !inspectionRoute && !shiftRoute && !trendRoute) return next();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     try {
@@ -104,6 +117,21 @@ export function orderService(filename = orderFile(), server) {
       }
       if (!user) fail(401, '请先登录工单账号');
       const params = new URLSearchParams((req.url ?? '').split('?')[1]);
+      if (notificationRoute) {
+        await database();
+        const body = req.method === 'POST' ? await payload(req) : {};
+        return res.end(JSON.stringify({enabled: policy.enabled, resolveMinutes: policy.resolveMinutes ?? null, ...notificationAdministration(db,user,req.method,body)}));
+      }
+      if (diagnosticRoute) {
+        if(req.method !== 'GET') fail(405,'诊断接口仅支持读取');
+        await database();
+        const health=collector.status();
+        const snapshot=telemetry.modelSnapshot(health.source,health.staleAfterMs);
+        const building=params.get('building'), floor=params.get('floor');
+        const assets=registry.list().filter(a=>(!building||a.buildingId===building)&&(floor===null||a.floorIdx===Number(floor)));
+        const devices=assets.map(a=>{const freshness=snapshot.freshness[a.modelId];return {id:a.id,modelId:a.modelId,source:a.source,buildingId:a.buildingId,floorIdx:a.floorIdx,bound:Boolean(a.modelId&&a.externalId&&a.source),receivedAtMs:freshness?.receivedAtMs??null,stale:Boolean(freshness&&health.staleAfterMs!==undefined&&Date.now()-freshness.receivedAtMs>=health.staleAfterMs),status:snapshot.states[a.modelId]?.status??'unknown'};});
+        return res.end(JSON.stringify({health,scope:{building,floor},counts:{registered:devices.length,bound:devices.filter(d=>d.bound).length,sampled:devices.filter(d=>d.receivedAtMs!==null).length,stale:devices.filter(d=>d.stale).length,unknown:devices.filter(d=>d.status==='unknown').length},devices}));
+      }
       if (ifcRoute) {
         if (user.role !== 'admin') fail(403, '仅管理员可批量绑定 IFC 构件');
         const body = req.method === 'POST' ? await payload(req, 8*1024*1024) : {};
@@ -196,7 +224,7 @@ export function orderService(filename = orderFile(), server) {
       if (!(req.method === 'POST' && !match[1] || req.method === 'PATCH' && match[1])) fail(405, '请求方法无效');
       if (!['operator', 'admin'].includes(user.role)) fail(403, '当前账号仅可查阅工单');
       const body = await payload(req);
-      const db = await database();
+      await database();
       if (body.status === 'closed' && user.role !== 'admin') fail(403, '仅管理员可复核结案');
       const now = Date.now();
       db.exec('BEGIN IMMEDIATE');
@@ -268,4 +296,8 @@ export function orderService(filename = orderFile(), server) {
       res.end(JSON.stringify({ error: error.status ? error.message : '工单服务暂不可用，请检查服务端数据库及 Node.js 版本' }));
     }
   };
+  middleware.initialize = async () => { await accounts.initialize(); await database(); };
+  middleware.health = () => ({ready:Boolean(db)&&!closed,collector:collector?.status()});
+  middleware.close = close;
+  return middleware;
 }

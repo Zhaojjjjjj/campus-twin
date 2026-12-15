@@ -16,6 +16,8 @@ export function startTelemetryCollector(store, env = process.env) {
     ...(staleAfterMs !== undefined ? { staleAfterMs } : {}),
     connected: false,
     lastReceivedAtMs: null,
+    lastAcceptedAtMs: null,
+    unmapped: 0,
     lastError: null,
     accepted: 0,
     stale: 0,
@@ -48,6 +50,7 @@ export function startTelemetryCollector(store, env = process.env) {
     for (const sample of samples) {
       const result = store.ingest(sample, source);
       health[result.accepted ? 'accepted' : result.reason]++;
+      if (result.accepted) { health.lastAcceptedAtMs = Date.now(); if (result.mapped === false) health.unmapped++; }
     }
     health.connected = true;
     health.lastReceivedAtMs = Date.now();

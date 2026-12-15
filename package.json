@@ -10,7 +10,10 @@
     "orders:backup": "node server/backup.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "playwright test"
+    "test": "playwright test",
+    "start": "node server/standalone.mjs",
+    "perf:scene": "node scripts/scene-performance.mjs",
+    "perf:check": "node scripts/scene-performance.mjs --compare"
   },
   "dependencies": {
     "three": "0.170.0"

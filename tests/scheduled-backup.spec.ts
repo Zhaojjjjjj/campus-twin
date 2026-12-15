@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createServer, preview } from 'vite';
 import { orderSchema } from '../server/database.mjs';
@@ -153,4 +154,34 @@ test('旧版摘要只迁移一次，状态预览有界，历史可查到首条',
   expect(lastPage).toMatchObject({ total: 55, page: 3 });
   expect(lastPage.history.at(-1)).toMatchObject({origin:'legacy', problem:'历史失败'});
   expect((await queryBackupHistory(source, {}, { snapshot: legacy.snapshot })).history).toEqual(legacy.history);
+});
+
+test('备份恢复继续读取 v1 与 v2 格式', async () => {
+  const digest = (rows: unknown) => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  const orders = [record];
+  const v1 = join(dir, 'v1.json'), v1db = join(dir, 'v1.sqlite');
+  await writeFile(v1, JSON.stringify({
+    format: 'campus-work-orders', version: 1, createdAt: new Date().toISOString(), orders, sha256: digest(orders)
+  }));
+  await runBackup('restore', v1, v1db);
+  const first = new DatabaseSync(v1db);
+  try { expect(first.prepare('SELECT count(*) AS n FROM orders').get()!.n).toBe(1); }
+  finally { first.close(); }
+
+  const operations = {
+    device_acceptance: [{ assetId: 'a', revision: 2, modelId: 'A-F3-SE-1', source: 'test', externalId: 's', seenMs: 1, acceptedMs: 2, actor: 'admin' }]
+  };
+  const v2 = join(dir, 'v2.json'), v2db = join(dir, 'v2.sqlite');
+  await writeFile(v2, JSON.stringify({
+    format: 'campus-work-orders', version: 2, createdAt: new Date().toISOString(), orders, operations,
+    sha256: digest([orders, operations])
+  }));
+  await runBackup('restore', v2, v2db);
+  const second = new DatabaseSync(v2db);
+  try {
+    expect(second.prepare('SELECT count(*) AS n FROM orders').get()!.n).toBe(1);
+    expect(second.prepare('SELECT assetId,revision,actor FROM device_acceptance').all()).toEqual([
+      { assetId: 'a', revision: 2, actor: 'admin' }
+    ]);
+  } finally { second.close(); }
 });

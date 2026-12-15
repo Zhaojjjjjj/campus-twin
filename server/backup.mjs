@@ -1,3 +1,4 @@
+import { initNotifications } from './notifications.mjs';
 import { initSpace } from './space.mjs';
 import { initRoster } from './roster.mjs';
 import { initAcceptance } from './acceptance.mjs';
@@ -13,6 +14,9 @@ import { initInspections } from './inspections.mjs';
 
 // Export business tables only. Rebuild derived indexes during restore.
 const operationalTables = {
+  notification_outbox: ['id','eventId','phase','data','status','attempts','nextMs','lease','leaseUntil','lastError'],
+  notification_batches: ['id','data','status','atMs'],
+  notification_maintenance: ['id','data'],
   space_versions: ['id','building','data'],
   space_drafts: ['building','data'],
   duty_roster: ['start','data'],
@@ -39,14 +43,15 @@ export function snapshot(db) {
     }
     const data={format:'campus-work-orders',version:1,createdAt:new Date().toISOString(),orders,sha256:checksum(orders)};
     if(Object.keys(operations).length) Object.assign(data,{version:2,operations,sha256:checksum([orders,operations])});
+    if (Object.keys(operations).some(key=>key.startsWith('notification_'))) data.version=3;
     db.exec('COMMIT');
     return data;
   } catch(error) { db.exec('ROLLBACK'); throw error; }
 }
 export function validatedOrders(data) {
   const rows = data?.orders;
-  if (data?.format !== 'campus-work-orders' || ![1,2].includes(data.version) || !Array.isArray(rows) || checksum(data.version===2?[rows,data.operations]:rows) !== data.sha256) throw new Error('备份格式或校验和无效');
-  if(data.version===2) {
+  if (data?.format !== 'campus-work-orders' || ![1,2,3].includes(data.version) || !Array.isArray(rows) || checksum(data.version>=2?[rows,data.operations]:rows) !== data.sha256) throw new Error('备份格式或校验和无效');
+  if(data.version>=2) {
     if(!data.operations || typeof data.operations!=='object'||Array.isArray(data.operations)) throw new Error('运维记录格式无效');
     for(const [table,records] of Object.entries(data.operations)) {
       if(!Object.hasOwn(operationalTables,table)||!Array.isArray(records)) throw new Error('运维记录类型无效');
@@ -100,8 +105,9 @@ export async function runBackup(action, filename, target, source = orderFile(), 
       const db = new DatabaseSync(staged);
       try {
         db.exec(orderSchema); db.exec('BEGIN');
-        if(data.version===2) {
+        if(data.version>=2) {
           createTelemetryStore(db);
+          initNotifications(db);
           initClaims(db);
           initAcceptance(db);
           initInspections(db);
@@ -112,6 +118,7 @@ export async function runBackup(action, filename, target, source = orderFile(), 
             for(const record of data.operations[table]??[]) add.run(...fields.map(key=>record[key]));
           }
         }
+        if(data.version===3) db.exec("UPDATE notification_outbox SET status='review',lease=NULL,leaseUntil=NULL WHERE status IN ('pending','sending')");
         const insert = db.prepare('INSERT INTO orders VALUES (?,?,?)');
         for (const row of rows) insert.run(row.id, row.eventKey, JSON.stringify(row));
         db.exec('COMMIT');

@@ -437,6 +437,9 @@ export function renderDetail(
   const sourceQuality = health?.source.kind === 'mock' ? '本地模拟 · 状态仅供演示'
     : [quality.sourceLabel, quality.sourceError].filter(Boolean).join(' · ');
   setText(refs.health, [sourceQuality, health?.stale ? '状态已过期' : '', health?.capabilities?.readOnly ? health.capabilities.reason ?? '只读接入，设备操作已停用' : ''].filter(Boolean).join(' · '));
+  let reception = el.querySelector<HTMLElement>('[data-reception-time]');
+  if (!reception) { reception = document.createElement('p'); reception.dataset.receptionTime = ''; reception.className='d-health'; refs.updated.after(reception); }
+  reception.textContent = health?.synced && health.receivedAtMs !== undefined ? '有效接收时间：' + new Date(health.receivedAtMs).toLocaleString('zh-CN', {hour12:false}) : '有效接收时间：尚未同步';
   refs.health.hidden = !refs.health.textContent;
   const timestamp = quality.timestamp;
   setText(refs.updatedLabel, timestamp.datetime

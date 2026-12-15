@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,11 +8,12 @@ import { createServer, type ViteDevServer } from 'vite';
 import { openAccounts, manageAccount } from '../server/accounts.mjs';
 import { createAssetRegistry } from '../server/assets.mjs';
 import { ifcBindings } from '../server/ifc-bindings.mjs';
-import { initSpace } from '../server/space.mjs';
+import { initSpace, manageSpace } from '../server/space.mjs';
 import { runBackup } from '../server/backup.mjs';
 import { parseDxf } from '../src/space/dxf';
 import { parseIfc } from '../src/space/ifc';
-import { modelBounds, modelError } from '../shared/space-model.mjs';
+import { calibrateModel } from '../shared/model-calibration.mjs';
+import { modelBounds, modelError, signModelCalibration } from '../shared/space-model.mjs';
 
 const dxf = [
   0,
@@ -159,6 +161,174 @@ test('DXF 按声明单位展开块，IFC 采用构件坐标并保留实际尺寸
   ).toContain('坐标');
 });
 
+test('控制点校准证据绑定文件指纹与当前定位，手动改动后失效', () => {
+  const raw = parseDxf(dxf, 1).finish('outline.dxf', 'DXF', 1);
+  expect(raw.unitScale).toBe(0.001);
+  expect(raw.normalizedOrigin).toHaveLength(3);
+  expect(raw.normalizedOrigin!.every(Number.isFinite)).toBe(true);
+  const provenance = {
+    sha256: 'a'.repeat(64),
+    size: 2048,
+    fileName: 'outline.dxf',
+    format: 'DXF' as const,
+    unitScale: raw.unitScale!,
+    axisMapping: 'X→X · Y→-Z · Z→Y',
+    normalizedOrigin: raw.normalizedOrigin!,
+    geometrySha256: 'b'.repeat(64),
+  };
+  const points = [
+    { source: [-3, 0, -2] as [number, number, number], target: [-1, 0, -1] as [number, number, number] },
+    { source: [3, 0, -2] as [number, number, number], target: [5, 0, -1] as [number, number, number] },
+    { source: [-3, 0, 2] as [number, number, number], target: [-1, 0, 3] as [number, number, number] },
+  ];
+  const fit = calibrateModel(points, 0.01);
+  const model = {
+    ...raw,
+    provenance,
+    placement: fit.placement,
+    calibration: {
+      points,
+      tolerance: 0.01,
+      ...fit,
+      fileSha256: provenance.sha256,
+      geometrySha256: provenance.geometrySha256,
+      actor: '',
+      at: 0,
+    },
+  };
+  const bounds = { w: 44, d: 24, floorH: 4, floors: 3 };
+  expect(modelError([model], bounds)).toBeUndefined();
+  signModelCalibration(model, 'designer', 1234);
+  expect(model.calibration).toMatchObject({ actor: 'designer', at: 1234, withinTolerance: true });
+  const signed = structuredClone(model.calibration);
+  // Re-submitting unchanged evidence against the published record keeps the original signature.
+  signModelCalibration(model, 'other', 9999, signed);
+  expect(model.calibration.actor).toBe('designer');
+  expect(model.calibration.at).toBe(1234);
+  // New evidence must be re-signed even when the fitted placement stays the same.
+  model.calibration!.tolerance = 2;
+  signModelCalibration(model, 'inspector', 5678, signed);
+  expect(model.calibration).toMatchObject({ actor: 'inspector', at: 5678, tolerance: 2 });
+  const resigned = structuredClone(model.calibration);
+  model.calibration!.points = [
+    ...points,
+    { source: [0, 0, 0] as [number, number, number], target: [2, 0, 1] as [number, number, number] },
+  ];
+  signModelCalibration(model, 'surveyor', 7777, resigned);
+  expect(model.calibration).toMatchObject({ actor: 'surveyor', at: 7777 });
+  expect(
+    modelError([{ ...model, placement: { ...model.placement!, x: model.placement!.x + 0.2 } }], bounds),
+  ).toContain('校准');
+  expect(
+    modelError([{ ...model, provenance: { ...provenance, sha256: 'c'.repeat(64) } }], bounds),
+  ).toContain('校准');
+  expect(modelBounds({ ...raw, placement: { x: 0, z: 0, angle: 0, elevation: 1 } }).min[1]).toBe(1);
+  expect(
+    modelError([{ ...raw, placement: { x: 0, z: 0, angle: 0, elevation: 5 } }], bounds),
+  ).toContain('超出');
+  expect(modelError([{ ...raw, provenance: { ...provenance, sha256: 'bad' } }], bounds)).toContain('来源');
+});
+
+test('服务端签认控制点校准，并在发布审阅中提示模型变化与受影响的IFC绑定', () => {
+  const campus = JSON.parse(readFileSync(new URL('../shared/campus.json', import.meta.url), 'utf8'));
+  const floorPrograms = JSON.parse(readFileSync(new URL('../shared/floor-programs.json', import.meta.url), 'utf8'));
+  const base = () => ({
+    ...structuredClone(campus.buildings.find((b: any) => b.id === 'A')),
+    programs: structuredClone(floorPrograms.A),
+  });
+  const assets = (building: { floors: number; name: string }) => {
+    const list: any[] = [];
+    for (let floor = 0; floor < building.floors; floor++)
+      list.push({
+        id: `A-F${floor + 1}-S1`,
+        type: 'sensor',
+        name: `A-F${floor + 1}-S1`,
+        buildingId: 'A',
+        buildingName: building.name,
+        floorIdx: floor,
+        roomId: '',
+        meta: {},
+      });
+    for (const shaft of [1, 2])
+      list.push({
+        id: `A-EL${shaft}`,
+        type: 'elevator',
+        name: `A 座 电梯${shaft}`,
+        buildingId: 'A',
+        buildingName: building.name,
+        floorIdx: 0,
+        meta: {},
+      });
+    return list;
+  };
+  const db = new DatabaseSync(':memory:');
+  try {
+    initSpace(db);
+    const registry = createAssetRegistry(db);
+    const raw = parseIfc(ifc).finish('wall.ifc', 'IFC', null);
+    const provenance = {
+      sha256: 'd'.repeat(64),
+      size: 4096,
+      fileName: 'wall.ifc',
+      format: 'IFC' as const,
+      unitScale: raw.unitScale!,
+      axisMapping: 'X→X · Y→-Z · Z→Y',
+      normalizedOrigin: raw.normalizedOrigin!,
+      geometrySha256: 'e'.repeat(64),
+    };
+    const points = [
+      { source: [-4, 0, -2] as [number, number, number], target: [-2, 0, -1] as [number, number, number] },
+      { source: [4, 0, -2] as [number, number, number], target: [6, 0, -1] as [number, number, number] },
+      { source: [-4, 0, 2] as [number, number, number], target: [-2, 0, 3] as [number, number, number] },
+    ];
+    const fit = calibrateModel(points, 0.01);
+    const calibrated = {
+      ...raw,
+      provenance,
+      placement: fit.placement,
+      calibration: {
+        points,
+        tolerance: 0.01,
+        ...fit,
+        fileSha256: provenance.sha256,
+        geometrySha256: provenance.geometrySha256,
+        actor: '',
+        at: 0,
+      },
+    };
+    db.prepare('INSERT INTO space_versions(building,data) VALUES(?,?)').run(
+      'A',
+      JSON.stringify({ revision: 1, building: { ...base(), imports: [{ ...raw, provenance }] }, assets: [] }),
+    );
+    registry.create(
+      { id: 'EQ-01', name: 'EQ-01', source: 'north', externalId: 'eq-01', buildingId: 'A' },
+      'admin',
+    );
+    const asset = registry.get('EQ-01');
+    registry.bindIfc(asset, 'A', raw.components![0].globalId, 'admin');
+    const result = manageSpace(
+      db,
+      { role: 'admin', name: 'planner' },
+      'POST',
+      'draft',
+      { id: 'A', token: null, base: 1, building: { ...base(), imports: [calibrated] }, assets: assets(base()) },
+    );
+    expect(result.building.imports[0].calibration).toMatchObject({
+      actor: 'planner',
+      withinTolerance: true,
+    });
+    expect(result.building.imports[0].calibration.at).toBeGreaterThan(0);
+    expect(result.imports.changed).toContainEqual(
+      expect.objectContaining({ floor: null, fileName: 'wall.ifc' }),
+    );
+    expect(result.imports.affectedIfcAssets).toContainEqual(
+      expect.objectContaining({ id: 'EQ-01', ifcGlobalId: raw.components![0].globalId }),
+    );
+  } finally {
+    db.close();
+  }
+});
+
 test('模型导入提示区分独立自动归一化、人工定位与未记录的实测校准', async ({ page }) => {
   test.setTimeout(60000);
   const dir = await mkdtemp(join(tmpdir(), 'twin-import-status-')),
@@ -192,6 +362,8 @@ test('模型导入提示区分独立自动归一化、人工定位与未记录�
     await expect(record).toContainText('定位状态：默认未与其他文件或现场校准');
     await expect(record).toContainText('实测校准状态：未记录');
     await expect(record).toContainText('范围检查仅检查本文件是否超出楼栋或楼层尺寸范围，不证明跨文件配准');
+    await expect(record).toContainText('SHA-256');
+    await expect(record).toContainText('几何指纹');
 
     await record.getByRole('button', { name: '旋转 90°' }).click();
     await expect(record).toContainText('定位状态：已人工调整；未由控制点验证');
@@ -201,6 +373,13 @@ test('模型导入提示区分独立自动归一化、人工定位与未记录�
     await record.getByRole('button', { name: '应用定位' }).click();
     await expect(record).toContainText('定位状态：已人工调整；未由控制点验证');
     await expect(record).toContainText('实测校准状态：未记录');
+    await record.getByText('控制点校准', { exact: true }).click();
+    await record
+      .getByLabel('控制点（每行：源X,源Y,源Z => 目标X,目标Y,目标Z）')
+      .fill('-3,0,-2 => -1,0,-1\n3,0,-2 => 5,0,-1\n-3,0,2 => -1,0,3');
+    await record.getByLabel('容差（米）').fill('0.01');
+    await record.getByRole('button', { name: '计算并应用校准' }).click();
+    await expect(record).toContainText('实测校准状态：计算配准（保存草稿后由服务端签认）');
   } finally {
     await server?.close();
     if (before === undefined) delete process.env.TWIN_WORK_ORDERS_FILE;
@@ -301,6 +480,7 @@ test('导入并发布 DXF 和 IFC，批量绑定设备、双向定位、备份�
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await page.locator('#save').click();
     await expect(page.locator('#message')).toContainText('草稿已保存', { timeout: 30000 });
+    await expect(page.locator('#impact')).toContainText('模型变更');
     expect(await (await page.request.get(api('space'))).json()).toEqual([]);
     const {
       drafts: [draft],

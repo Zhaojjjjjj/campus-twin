@@ -1,3 +1,4 @@
+import { mountCollectorTools } from './collectorTools';
 import { escapeHtml as h } from './html';
 import type { SessionEvent } from '../data/events';
 import { formatLocation, operationsRequest, showOperationError, type AssetLocation } from './operations';
@@ -69,7 +70,8 @@ export function mountIncidentLedger(
     version = 0,
     requestNo = 0;
   pane.innerHTML =
-    '<h3>共享事件台账</h3><p data-source></p><label class="workspace-field">事件范围<select data-filter><option value="all">全部共享事件</option><option value="overdue">超时未签收（等待最久优先）</option></select></label><p role="status"></p><div data-list></div><div class="workspace-row-actions"><button class="workspace-button" data-prev>上一页</button><button class="workspace-button" data-next>下一页</button></div><section data-detail></section><form class="order-form" hidden><label class="workspace-field">签收班组（可选）<input maxlength="80" name="team"></label><button class="workspace-button workspace-primary">签收事件</button></form><p role="alert"></p>';
+    '<h3>共享事件台账</h3><section data-collector-tools></section><p data-source></p><label class="workspace-field">事件范围<select data-filter><option value="all">全部共享事件</option><option value="overdue">超时未签收（等待最久优先）</option></select></label><p role="status"></p><div data-list></div><div class="workspace-row-actions"><button class="workspace-button" data-prev>上一页</button><button class="workspace-button" data-next>下一页</button></div><section data-detail></section><form class="order-form" hidden><label class="workspace-field">签收班组（可选）<input maxlength="80" name="team"></label><button class="workspace-button workspace-primary">签收事件</button></form><p role="alert"></p>';
+  mountCollectorTools(pane.querySelector<HTMLElement>('[data-collector-tools]')!, signal);
   const list = pane.querySelector<HTMLElement>('[data-list]')!,
     detail = pane.querySelector<HTMLElement>('[data-detail]')!,
     form = pane.querySelector('form')!;
