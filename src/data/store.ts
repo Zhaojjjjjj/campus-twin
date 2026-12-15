@@ -1,11 +1,11 @@
 /** Central asset state; business state, transport health and reception freshness are independent. */
 import { isLate } from '../../shared/telemetry-order.mjs';
 import type {
-  AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceCapabilities, SourceHealth,
+  AssetInfo, AssetState, AssetFreshness, AssetReception, ElevatorTelemetry, SourceCapabilities, SourceHealth,
   TwinCommand, TwinSource, CommandReturn, CommandReceipt
 } from './types';
 import {
-  DiagnosticReporter, validateAssetPatch, validateCommand, validateElevatorAsset,
+  DiagnosticReporter, validateAssetPatch, validateAssetReception, validateCommand, validateElevatorAsset,
   validateStatePatch, validateTwinEvent
 } from './validation';
 import { SessionEvents, type StateEventContext } from './events';
@@ -42,6 +42,7 @@ class TwinStore {
   private commandSubs = new Set<(id: string) => void>();
   private pendingCommands = new Map<string, { cancel(): void }>();
   private freshness = new Map<string, AssetFreshness>();
+  private staleAfterOverrides = new Map<string, number>();
   // One revision per registered asset, not a write history. Same-value status writes still take ownership.
   private statusRevisions = new Map<string, number>();
   private staleTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -68,9 +69,9 @@ class TwinStore {
       }
     }
     this.updateHealth(src.health ?? { kind: src.kind ?? 'unknown', status: 'idle' });
-    const offEvent = src.onEvent(e => {
+    const offEvent = src.onEvent((e, reception) => {
       if (generation !== this.sourceGeneration) return;
-      const accepted = this.applyEvent(e);
+      const accepted = this.applyEvent(e, reception);
       if (accepted && generation === this.sourceGeneration && !src.health && !src.onHealth && (e.kind === 'state' || e.kind === 'elevator')) {
         this.updateHealth({ kind: src.kind ?? 'unknown', status: 'connected', lastReceivedAtMs: Date.now() });
       }
@@ -143,7 +144,7 @@ class TwinStore {
   /** Internal restoration guard; partial telemetry is not a new status owner. */
   getStatusRevision(id: string): number { return this.statusRevisions.get(id) ?? 0; }
 
-  setState(id: string, input: Partial<AssetState>, context?: StateEventContext): boolean {
+  setState(id: string, input: Partial<AssetState>, context?: StateEventContext, receptionInput?: unknown): boolean {
     const info = this.assets.get(id);
     const parsed = validateStatePatch(input, true);
     if (!info || !parsed.ok) {
@@ -152,6 +153,12 @@ class TwinStore {
     }
     const checked = validateAssetPatch(info, parsed.value);
     if (!checked.ok) { this.diagnostics.report(checked.reason); return false; }
+    let reception: AssetReception | undefined;
+    if (receptionInput !== undefined) {
+      const parsedReception = validateAssetReception(receptionInput);
+      if (!parsedReception.ok) { this.diagnostics.report(parsedReception.reason); return false; }
+      reception = parsedReception.value;
+    }
     const previousState = this.states.get(id);
     if (isLate(previousState, checked.value)) return false;
     const next: AssetState = { ...(previousState ?? { status: 'unknown' }), ...checked.value };
@@ -162,10 +169,12 @@ class TwinStore {
     const generation = this.sourceGeneration;
     const statusRevision = this.getStatusRevision(id);
     const previous = this.freshness.get(id);
+    const staleAfterMs = this.staleAfterOverrides.has(id) ? this.staleAfterOverrides.get(id)
+      : reception ? reception.staleAfterMs : previous?.staleAfterMs;
     const meta: AssetFreshness = {
-      synced: true, stale: false, receivedAtMs: Date.now(),
+      synced: true, stale: false, receivedAtMs: reception?.receivedAtMs ?? Date.now(),
       ...(next.ts !== undefined ? { sourceTsSec: next.ts } : {}),
-      ...(previous?.staleAfterMs !== undefined ? { staleAfterMs: previous.staleAfterMs } : {})
+      ...(staleAfterMs !== undefined ? { staleAfterMs } : {})
     };
     this.freshness.set(id, meta);
     this.scheduleStale(id);
@@ -181,12 +190,16 @@ class TwinStore {
   }
 
   /** Safe for untyped callers as well as typed source callbacks. */
-  applyEvent(input: unknown): boolean {
+  applyEvent(input: unknown, receptionInput?: unknown): boolean {
     const parsed = validateTwinEvent(input, true);
     if (!parsed.ok) { this.diagnostics.report(parsed.reason); return false; }
     const e = parsed.value;
+    if (receptionInput !== undefined && e.kind !== 'state') {
+      this.diagnostics.report('接收元数据只能对应资产状态');
+      return false;
+    }
     switch (e.kind) {
-      case 'state': return this.setState(e.id, e.state);
+      case 'state': return this.setState(e.id, e.state, undefined, receptionInput);
       case 'elevator': {
         const info = this.assets.get(e.tel.id);
         const checked = info ? validateElevatorAsset(info, e.tel) : null;
@@ -235,9 +248,9 @@ class TwinStore {
     const previous = [...this.states.keys()];
     this.states.clear();
     this.elevatorTel.clear();
-    for (const [id, meta] of this.freshness) {
-      this.freshness.set(id, { synced: false, stale: false,
-        ...(meta.staleAfterMs !== undefined ? { staleAfterMs: meta.staleAfterMs } : {}) });
+    for (const id of this.freshness.keys()) {
+      const staleAfterMs = this.staleAfterOverrides.get(id);
+      this.freshness.set(id, { synced: false, stale: false, ...(staleAfterMs !== undefined ? { staleAfterMs } : {}) });
     }
     for (const pending of [...this.pendingCommands.values()]) pending.cancel();
     for (const id of previous) {
@@ -257,6 +270,8 @@ class TwinStore {
   /** No default TTL, especially for mock assets that legitimately remain silent. */
   setStaleAfter(id: string, milliseconds?: number): void {
     if (!this.assets.has(id) || (milliseconds !== undefined && (!Number.isFinite(milliseconds) || milliseconds <= 0 || milliseconds > 2_147_483_647))) return;
+    if (milliseconds === undefined) this.staleAfterOverrides.delete(id);
+    else this.staleAfterOverrides.set(id, milliseconds);
     const meta = this.getFreshness(id);
     if (milliseconds === undefined) delete meta.staleAfterMs;
     else meta.staleAfterMs = milliseconds;

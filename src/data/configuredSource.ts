@@ -25,7 +25,8 @@ export function configuredSource(): TwinSource {
     source = new UnavailableTwinSource('unknown', sourceConfigError);
   } else if (DATA_SOURCE.mode === 'collector') {
     source = new RestTwinSource('./api/telemetry', DATA_SOURCE.restPollMs, undefined, {
-      readOnlyReason: '常驻采集为只读数据源'
+      readOnlyReason: '常驻采集为只读数据源',
+      requireReceptionMetadata: true
     });
   } else if (DATA_SOURCE.mode === 'ws') {
     source = DATA_SOURCE.wsUrl

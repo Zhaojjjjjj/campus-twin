@@ -1,6 +1,6 @@
 import { isRecord, validText as text, finite, validateStatePatch } from '../../shared/telemetry-validation.mjs';
 export { isRecord, validateStatePatch };
-import type { AssetInfo, AssetState, ElevatorTelemetry, TwinCommand, TwinEvent } from './types';
+import type { AssetInfo, AssetReception, AssetState, ElevatorTelemetry, TwinCommand, TwinEvent } from './types';
 
 export type Validation<T> = { ok: true; value: T } | { ok: false; reason: string };
 const fail = (reason: string): Validation<never> => ({ ok: false, reason });
@@ -75,6 +75,33 @@ export function validateSnapshot(input: unknown, onInvalid?: (reason: string) =>
     if (event.value.kind === 'state') events.push(event.value);
   }
   return good(events);
+}
+
+const MAX_RECEPTION_TIME_MS = 8_640_000_000_000_000;
+const MAX_STALE_AFTER_MS = 2_147_483_647;
+
+export function validateAssetReception(input: unknown): Validation<AssetReception> {
+  if (!isRecord(input)) return fail('遥测接收元数据无效');
+  const receivedAtMs = input.receivedAtMs;
+  const staleAfterMs = input.staleAfterMs;
+  if (typeof receivedAtMs !== 'number' || !Number.isSafeInteger(receivedAtMs) ||
+      receivedAtMs < 0 || receivedAtMs > MAX_RECEPTION_TIME_MS) return fail('遥测接收时间无效');
+  if (staleAfterMs !== undefined && (typeof staleAfterMs !== 'number' || !Number.isSafeInteger(staleAfterMs) ||
+      staleAfterMs < 1 || staleAfterMs > MAX_STALE_AFTER_MS)) return fail('遥测过期策略无效');
+  return good({ receivedAtMs, ...(staleAfterMs !== undefined ? { staleAfterMs: staleAfterMs as number } : {}) });
+}
+
+export function validateSnapshotReception(input: unknown,
+  events: readonly { id: string }[]): Validation<Map<string, AssetReception>> {
+  if (!isRecord(input) || !isRecord(input.freshness)) return fail('REST 快照接收元数据无效');
+  const freshness = new Map<string, AssetReception>();
+  for (const event of events) {
+    if (!has(input.freshness, event.id)) return fail('REST 快照缺少设备接收时间');
+    const reception = validateAssetReception(input.freshness[event.id]);
+    if (!reception.ok) return fail(reception.reason);
+    freshness.set(event.id, reception.value);
+  }
+  return good(freshness);
 }
 
 export function validateAssetPatch(info: AssetInfo, patch: Partial<AssetState>): Validation<Partial<AssetState>> {

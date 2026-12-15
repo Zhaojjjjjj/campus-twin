@@ -174,15 +174,33 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
   engine.setTimeOfDay(10);
 
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => {
-    const dt = Math.min(clock.getDelta(), 0.1);
-    const time = clock.elapsedTime;
+  let elapsedTime = 0;
+  const renderFrame = () => {
+    const delta = clock.getDelta();
+    const dt = Math.min(delta, 0.1);
+    elapsedTime += delta;
+    const time = elapsedTime;
     tickTweens(dt);
     // 本帧快照：新增订阅下帧生效，已退订项即使在快照中也不再运行。
     for (const cb of [...ticks]) if (ticks.has(cb)) cb(dt, time);
     controls.update();
     focusShadows();
     renderer.render(scene, camera);
-  });
+  };
+  let animationLoopRunning = false;
+  const syncAnimationLoop = () => {
+    const shouldRun = !document.hidden;
+    if (shouldRun === animationLoopRunning) return;
+    animationLoopRunning = shouldRun;
+    if (!shouldRun) {
+      clock.stop();
+      renderer.setAnimationLoop(null);
+      return;
+    }
+    clock.start();
+    renderer.setAnimationLoop(renderFrame);
+  };
+  document.addEventListener('visibilitychange', syncAnimationLoop);
+  syncAnimationLoop();
   return engine;
 }

@@ -100,6 +100,8 @@ export interface SourceHealth {
   error?: string;
 }
 
+export interface AssetReception { receivedAtMs: number; staleAfterMs?: number; }
+
 export interface AssetFreshness {
   receivedAtMs?: number;
   sourceTsSec?: number;
@@ -127,7 +129,7 @@ export interface TwinSource {
   command(c: TwinCommand): CommandReturn;
   /** 仅 mock 支持演练；未定义远端安全契约时明确返回失败。 */
   injectAlarm(on: boolean): CommandReturn;
-  onEvent(cb: (e: TwinEvent) => void): void | (() => void);
+  onEvent(cb: (e: TwinEvent, reception?: AssetReception) => void): void | (() => void);
 }
 
 export const floorLabel = (idx: number): string =>

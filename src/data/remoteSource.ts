@@ -1,32 +1,34 @@
 /** Existing wire protocol only: WS TwinEvent, GET /snapshot, POST /command. No device ACK is inferred. */
 import { store } from './store';
-import type { CommandReceipt, CommandReturn, SourceCapabilities, SourceHealth, TwinCommand, TwinEvent, TwinSource } from './types';
+import type { AssetReception, CommandReceipt, CommandReturn, SourceCapabilities, SourceHealth, TwinCommand, TwinEvent, TwinSource } from './types';
 import type { CompiledAssetMapping } from './assetMapping';
 
-export interface RemoteSourceOptions { mapping?: CompiledAssetMapping; readOnlyReason?: string }
+export interface RemoteSourceOptions { mapping?: CompiledAssetMapping; readOnlyReason?: string; requireReceptionMetadata?: boolean }
 const MAPPING_READ_ONLY = '资产映射为只读接入，设备操作已停用';
 import {
   boundedReason, DiagnosticReporter, MAX_PACKET_CHARS, validateAssetPatch, validateCommand,
-  validateElevatorAsset, validateSnapshot, validateTwinEvent
+  validateElevatorAsset, validateSnapshot, validateSnapshotReception, validateTwinEvent
 } from './validation';
 
 abstract class RemoteSource implements TwinSource {
   abstract readonly label: string;
-  private events = new Set<(event: TwinEvent) => void>();
+  private events = new Set<(event: TwinEvent, reception?: AssetReception) => void>();
   private healthSubs = new Set<(health: SourceHealth) => void>();
   private state: SourceHealth;
   private diagnostics = new DiagnosticReporter(text => this.emit({ kind: 'log', text }));
   private readonly mapping?: CompiledAssetMapping;
+  protected readonly requireReceptionMetadata: boolean;
   readonly capabilities: SourceCapabilities;
   constructor(readonly kind: 'ws' | 'rest' | 'unknown', options: RemoteSourceOptions = {}) {
     this.state = { kind, status: 'idle' };
     this.mapping = options.mapping;
+    this.requireReceptionMetadata = options.requireReceptionMetadata === true;
     this.capabilities = Object.freeze(this.mapping || options.readOnlyReason ? { readOnly: true, reason: options.readOnlyReason ?? MAPPING_READ_ONLY } : { readOnly: false });
   }
   get health(): SourceHealth { return { ...this.state }; }
-  onEvent(cb: (event: TwinEvent) => void): () => void { this.events.add(cb); return () => { this.events.delete(cb); }; }
+  onEvent(cb: (event: TwinEvent, reception?: AssetReception) => void): () => void { this.events.add(cb); return () => { this.events.delete(cb); }; }
   onHealth(cb: (health: SourceHealth) => void): () => void { this.healthSubs.add(cb); return () => { this.healthSubs.delete(cb); }; }
-  protected emit(event: TwinEvent): void { this.events.forEach(cb => cb(event)); }
+  protected emit(event: TwinEvent, reception?: AssetReception): void { this.events.forEach(cb => cb(event, reception)); }
   protected setHealth(status: SourceHealth['status'], error?: string, received = false): void {
     const next: SourceHealth = { kind: this.kind, status,
       ...(this.state.lastReceivedAtMs !== undefined ? { lastReceivedAtMs: this.state.lastReceivedAtMs } : {}),
@@ -38,7 +40,7 @@ abstract class RemoteSource implements TwinSource {
   protected diagnose(reason: string): void { this.diagnostics.report(reason); }
   protected reject(reason: string): void { this.setHealth('degraded', reason); this.diagnose(reason); }
   /** Store checks again; validating here prevents rejected IDs/types from looking like a good reception. */
-  protected deliver(event: TwinEvent): boolean {
+  protected deliver(event: TwinEvent, reception?: AssetReception): boolean {
     let normalized = event;
     if (event.kind === 'state' || event.kind === 'elevator') {
       const externalId = event.kind === 'state' ? event.id : event.tel.id;
@@ -52,7 +54,7 @@ abstract class RemoteSource implements TwinSource {
       const checked = event.kind === 'state' ? validateAssetPatch(info, event.state) : validateElevatorAsset(info, event.tel);
       if (!checked.ok) { this.reject(checked.reason); return false; }
     }
-    this.emit(normalized);
+    this.emit(normalized, reception);
     return true;
   }
   protected readOnlyReceipt(): CommandReceipt | undefined {
@@ -276,13 +278,19 @@ export class RestTwinSource extends RemoteSource {
         const snapshot = validateSnapshot(result.value, reason => { invalidCount++; invalidReason ||= reason; });
         if (!snapshot.ok) this.reject(snapshot.reason);
         else {
-          let valid = invalidCount === 0;
-          if (!valid) this.reject(`快照中 ${invalidCount} 条记录无效：${invalidReason}`);
-          for (const event of snapshot.value) {
-            if (!this.current(generation)) return;
-            if (!this.deliver(event)) valid = false;
+          const reception = this.requireReceptionMetadata
+            ? validateSnapshotReception(result.value, snapshot.value) : undefined;
+          if (reception && !reception.ok) this.reject(reception.reason);
+          else {
+            let valid = invalidCount === 0;
+            if (!valid) this.reject(`快照中 ${invalidCount} 条记录无效：${invalidReason}`);
+            for (const event of snapshot.value) {
+              if (!this.current(generation)) return;
+              const metadata = reception?.ok ? reception.value.get(event.id) : undefined;
+              if (!this.deliver(event, metadata)) valid = false;
+            }
+            if (valid && this.current(generation)) this.setHealth('connected', undefined, true);
           }
-          if (valid && this.current(generation)) this.setHealth('connected', undefined, true);
         }
       }
     } catch {

@@ -180,7 +180,7 @@ function loadWorkspace(): Promise<Workspace> {
       getFreshness: id => store.getFreshness(id),
       getHealth: () => store.sourceHealth,
       getSourceLabel: () => store.sourceLabel,
-      onState: cb => store.onAny(() => cb()),
+      onState: cb => store.onAny(id => cb(id)),
       onFreshness: cb => store.onFreshness(cb),
       onHealth: cb => store.onHealth(cb),
       mapping: DATA_SOURCE.assetMapping,

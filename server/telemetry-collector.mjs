@@ -5,9 +5,15 @@ export function startTelemetryCollector(store, env = process.env) {
   const delay = Number(env.TWIN_TELEMETRY_POLL_MS || 5000);
   if (!Number.isSafeInteger(delay) || delay < 1 || delay > 2147483647)
     throw new Error('TWIN_TELEMETRY_POLL_MS 无效');
+  const staleAfterMs = env.TWIN_TELEMETRY_STALE_MS === undefined
+    ? undefined : Number(env.TWIN_TELEMETRY_STALE_MS);
+  if (env.TWIN_TELEMETRY_STALE_MS !== undefined &&
+      (!Number.isSafeInteger(staleAfterMs) || staleAfterMs < 1 || staleAfterMs > 2147483647))
+    throw new Error('TWIN_TELEMETRY_STALE_MS 无效');
   const health = {
     configured: Boolean(url),
     source,
+    ...(staleAfterMs !== undefined ? { staleAfterMs } : {}),
     connected: false,
     lastReceivedAtMs: null,
     lastError: null,

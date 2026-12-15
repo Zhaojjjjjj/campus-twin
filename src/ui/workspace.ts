@@ -24,7 +24,7 @@ export interface WorkspaceOptions {
   getFreshness(id: string): AssetFreshness;
   getHealth(): SourceHealth;
   getSourceLabel(): string;
-  onState(cb: () => void): () => void;
+  onState(cb: (id: string) => void): () => void;
   onFreshness(cb: (id: string, freshness: AssetFreshness) => void): () => void;
   onHealth(cb: (health: SourceHealth) => void): () => void;
   simulateSensor(): void;
@@ -118,6 +118,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
   let pendingRenderPane: WorkspaceSection | undefined;
   let pendingQualityAll = false;
   const pendingQualityIds = new Set<string>();
+  const pendingStateIds = new Set<string>();
   let search: AssetSearch;
   let searchPage = 0;
   let eventPage = 0;
@@ -164,6 +165,14 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     setText(row.qualitySummary, qualitySummary(quality, false));
     setQualityTime(row.timeLabel, row.time, quality.timestamp);
   };
+  const updateSearchRowState = (id: string, row = searchRows.get(id)): void => {
+    if (!row) return;
+    const currentState = options.getState(id);
+    const state = currentState?.status ?? 'unknown';
+    if (row.status.dataset.status !== state) row.status.dataset.status = state;
+    setText(row.status, presentStatus(currentState?.status));
+    updateSearchQuality(id, row);
+  };
   const updateEventQuality = (event: SessionEvent, row: EventRow): void => {
     const id = event.assetId;
     if (!id || !options.assets.has(id)) {
@@ -206,6 +215,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     pendingRenderPane = undefined;
     pendingQualityAll = false;
     pendingQualityIds.clear();
+    pendingStateIds.clear();
   };
   const queueFrame = (): void => {
     if (destroyed || !dialog?.open || frame !== undefined) return;
@@ -214,13 +224,19 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
       const pane = pendingRenderPane;
       const allQuality = pendingQualityAll;
       const qualityIds = [...pendingQualityIds];
+      const stateIds = [...pendingStateIds];
       pendingRenderPane = undefined;
       pendingQualityAll = false;
       pendingQualityIds.clear();
+      pendingStateIds.clear();
       if (destroyed || !dialog?.open) return;
       if (pane === section) render(pane);
-      else if (allQuality) refreshAllVisibleQuality();
-      else for (const id of qualityIds) refreshQualityForAsset(id);
+      else {
+        if (allQuality) refreshAllVisibleQuality();
+        const stateIdSet = new Set(stateIds);
+        for (const id of stateIds) updateSearchRowState(id);
+        if (!allQuality) for (const id of qualityIds) if (!stateIdSet.has(id)) refreshQualityForAsset(id);
+      }
     });
   };
   const restoreFocus = (): void => {
@@ -276,6 +292,17 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
     pendingRenderPane = pane;
     queueFrame();
   };
+  const scheduleSearchState = (id: string): void => {
+    if (destroyed || !dialog?.open || section !== 'search') return;
+    if ($<HTMLSelectElement>('#workspace-status').value) {
+      schedule('search');
+      return;
+    }
+    if (!searchRows.has(id)) return;
+    pendingStateIds.add(id);
+    queueFrame();
+  };
+
   const scheduleQuality = (id?: string): void => {
     if (destroyed || !dialog?.open || (section !== 'search' && section !== 'events')) return;
     if (id !== undefined) {
@@ -346,11 +373,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         row = { node, status: state, quality, qualitySummary, timeLabel, time };
         searchRows.set(asset.id, row);
       }
-      const currentState = options.getState(asset.id);
-      const state = currentState?.status ?? 'unknown';
-      if (row.status.dataset.status !== state) row.status.dataset.status = state;
-      setText(row.status, presentStatus(currentState?.status));
-      updateSearchQuality(asset.id, row);
+      updateSearchRowState(asset.id, row);
       return row.node;
     });
     reconcile($('#workspace-search-list'), rows);
@@ -799,7 +822,7 @@ export function createWorkspace(root: HTMLElement, options: WorkspaceOptions): W
         } else if (item?.assetId && options.assets.has(item.assetId)) activateResult('events', id, item.assetId);
       }
     }, { signal });
-    disposers.push(options.onState(() => schedule('search')),
+    disposers.push(options.onState(id => scheduleSearchState(id)),
       options.onFreshness(id => scheduleQuality(id)),
       options.onHealth(() => { refreshSourceStatus(); scheduleQuality(); }),
       options.bookmarks.onChange(() => schedule('bookmarks')),

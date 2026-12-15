@@ -121,7 +121,7 @@ export function orderService(filename = orderFile(), server) {
         await database();
         const health=collector.status();
         if(!health.configured || !health.connected) fail(503,'常驻采集尚未连接');
-        return res.end(JSON.stringify(telemetry.modelSnapshot(health.source)));
+        return res.end(JSON.stringify(telemetry.modelSnapshot(health.source, health.staleAfterMs)));
       }
       if (rosterRoute) {
         const body = req.method === 'POST' ? await payload(req, 1024 * 1024) : {};

@@ -145,18 +145,24 @@ export function createTelemetryStore(
     ingest,
     getEvent: id => getEvent(db, id),
     listEvents: options => listEvents(db, options),
-    modelSnapshot: (sourceName = source) => {
+    modelSnapshot: (sourceName = source, staleAfterMs) => {
       const states = Object.create(null);
+      const freshness = Object.create(null);
       const rows = db
         .prepare(
-          "SELECT d.state,a.data FROM telemetry_devices d JOIN physical_assets a ON d.identity='asset:'||a.id AND a.source=d.source AND a.externalId=d.externalId WHERE d.source=?"
+          "SELECT d.state,a.data,d.seenMs FROM telemetry_devices d JOIN physical_assets a ON d.identity='asset:'||a.id AND a.source=d.source AND a.externalId=d.externalId WHERE d.source=?"
         )
         .all(sourceName);
       for (const row of rows) {
         const { modelId } = JSON.parse(row.data);
-        if (modelId) states[modelId] = JSON.parse(row.state);
+        if (!modelId) continue;
+        states[modelId] = JSON.parse(row.state);
+        freshness[modelId] = {
+          receivedAtMs: row.seenMs,
+          ...(staleAfterMs !== undefined ? { staleAfterMs } : {})
+        };
       }
-      return { states };
+      return { states, freshness };
     },
     snapshot: (sourceName = source) => ({
       states: Object.fromEntries(
