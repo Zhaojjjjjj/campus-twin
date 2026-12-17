@@ -316,11 +316,28 @@ function showAssetDetail(id: string) {
   clearSelection();
   selectedId = id;
   const el = document.createElement('div');
+  let metricExpiryTimer: number | undefined;
+  const clearMetricExpiryTimer = () => {
+    if (metricExpiryTimer !== undefined) window.clearTimeout(metricExpiryTimer);
+    metricExpiryTimer = undefined;
+  };
   const render = () => {
+    clearMetricExpiryTimer();
     const state = store.getState(id);
+    const sensorMetrics = store.getSensorMetricFreshness(id);
     renderDetail(el, info, state, detailButtons(info, state), clearSelection, store.sourceLabel, {
-      source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id)
+      source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id), sensorMetrics
     });
+    // Only the open inspector needs an expiry wake; no polling or per-sensor timers.
+    let nextExpiry = Infinity;
+    sensorMetrics?.forEach(reading => {
+      if (reading.status !== 'stale') nextExpiry = Math.min(nextExpiry, reading.expiresAtMs);
+    });
+    if (Number.isFinite(nextExpiry)) {
+      metricExpiryTimer = window.setTimeout(() => {
+        if (selectedId === id) render();
+      }, Math.max(1, nextExpiry - Date.now()));
+    }
   };
   const refresh = () => { if (selectedId === id) render(); };
   let healthPresentation = sourcePresentationKey(store.sourceHealth);
@@ -335,7 +352,7 @@ function showAssetDetail(id: string) {
   // Freshness is published after each accepted state update and on independent TTL changes.
   const stopFreshness = store.onFreshness(updatedId => { if (updatedId === id) refresh(); });
   const stopCommand = store.onCommand(updatedId => { if (updatedId === id) refresh(); });
-  unsubscribeDetail = () => { stopHealth(); stopFreshness(); stopCommand(); };
+  unsubscribeDetail = () => { clearMetricExpiryTimer(); stopHealth(); stopFreshness(); stopCommand(); };
   const box = assetBounds(id);
   if (box) { selection.box.copy(box).expandByScalar(0.07); selection.visible = true; }
 }

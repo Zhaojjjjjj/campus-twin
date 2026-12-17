@@ -3,6 +3,7 @@ import type {
   AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceHealth,
   TwinCommand, TwinSource, CommandReturn, CommandReceipt
 } from './types';
+import { SensorReadings } from './sensor-readings';
 import {
   DiagnosticReporter, validateAssetPatch, validateCommand, validateElevatorAsset,
   validateStatePatch, validateTwinEvent
@@ -37,6 +38,7 @@ class TwinStore {
   private commandSubs = new Set<(id: string) => void>();
   private pendingCommands = new Map<string, { cancel(): void }>();
   private freshness = new Map<string, AssetFreshness>();
+  private readonly sensorReadings = new Map<string, SensorReadings>();
   private staleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private diagnostics = new DiagnosticReporter(text => this.logSubs.forEach(cb => cb(text)));
 
@@ -126,6 +128,7 @@ class TwinStore {
   }
 
   getState(id: string): AssetState | undefined { return this.states.get(id); }
+  getSensorMetricFreshness(id: string) { return this.sensorReadings.get(id)?.freshness(Date.now()); }
 
   setState(id: string, input: Partial<AssetState>): boolean {
     const info = this.assets.get(id);
@@ -136,11 +139,26 @@ class TwinStore {
     }
     const checked = validateAssetPatch(info, parsed.value);
     if (!checked.ok) { this.diagnostics.report(checked.reason); return false; }
-    const next: AssetState = { ...(this.states.get(id) ?? { status: 'unknown' }), ...checked.value };
+    const previousState = this.states.get(id);
+    let patch = checked.value;
+    const now = Date.now();
+    if (info.type === 'sensor' && (this.health.kind === 'ws' || this.health.kind === 'rest') && patch.metrics) {
+      let readings = this.sensorReadings.get(id);
+      if (!readings) this.sensorReadings.set(id, readings = new SensorReadings());
+      const metrics = readings.merge(previousState?.metrics, patch.metrics, patch.ts, now);
+      if (metrics) patch = { ...patch, metrics };
+      else {
+        // An old/duplicate sample may still carry a status change. Do not renew
+        // the metric or its displayed sample time, and do not signal a bad connection.
+        if (patch.status === undefined) return true;
+        patch = { status: patch.status };
+      }
+    }
+    const next: AssetState = { ...(previousState ?? { status: 'unknown' }), ...patch };
     this.states.set(id, next);
     const previous = this.freshness.get(id);
     const meta: AssetFreshness = {
-      synced: true, stale: false, receivedAtMs: Date.now(),
+      synced: true, stale: false, receivedAtMs: now,
       ...(next.ts !== undefined ? { sourceTsSec: next.ts } : {}),
       ...(previous?.staleAfterMs !== undefined ? { staleAfterMs: previous.staleAfterMs } : {})
     };
@@ -195,6 +213,7 @@ class TwinStore {
     this.staleTimers.clear();
     const previous = [...this.states.keys()];
     this.states.clear();
+    this.sensorReadings.clear();
     this.elevatorTel.clear();
     for (const [id, meta] of this.freshness) {
       this.freshness.set(id, { synced: false, stale: false,

@@ -3,6 +3,7 @@ import type { AssetInfo, AssetState, AssetType, CommandReceipt, CommandReturn, S
 import { ASSET_TYPE_NAME, floorLabel } from '../data/types';
 import { icon, type IconName } from './icons';
 import { setRollingText } from './motion';
+import type { SensorMetricFreshness } from '../data/sensor-readings';
 
 export interface DetailButton {
   label: string;
@@ -16,6 +17,7 @@ export interface DetailHealth {
   synced?: boolean;
   stale?: boolean;
   pending?: boolean;
+  sensorMetrics?: ReadonlyMap<string, SensorMetricFreshness>;
 }
 
 const SOURCE_STATUS_TEXT: Record<SourceHealth['status'], string> = {
@@ -385,7 +387,20 @@ export function renderDetail(
   if (state?.on !== undefined) fields.push({ key: 'on', label: info.type === 'light' ? '照明状态' : '开关状态', value: state.on ? '已开启' : '已关闭' });
   if (state?.open !== undefined) fields.push({ key: 'open', label: info.type === 'door' ? '门体状态' : info.type === 'hydrant' ? '箱门状态' : '开合状态', value: state.open ? '已打开' : '已关闭' });
   if (state?.occupied !== undefined) fields.push({ key: 'occupied', label: '使用状态', value: state.occupied ? '使用中' : '空闲' });
-  const metrics = Object.entries(state?.metrics ?? {}).map(([label, value]) => ({ key: label, label, value: formatMetric(label, value) }));
+  const metrics = Object.entries(state?.metrics ?? {}).map(([label, raw]) => {
+    const value = formatMetric(label, raw);
+    const sample = health?.sensorMetrics?.get(label);
+    if (!sample) return { key: label, label, value };
+    const time = sample.sourceTsSec === undefined
+      ? formatUpdated(sample.receivedAtMs / 1000).text.replace('更新于', '接收于')
+      : formatUpdated(sample.sourceTsSec).text.replace('更新于', '采样于');
+    const notes = [
+      sample.status === 'stale' ? '已过期' : '',
+      sample.sourceTsSec === undefined ? '采样时间未知' : '',
+      time
+    ].filter(Boolean);
+    return { key: label, label, value: [value, ...notes].join(' · ') };
+  });
   syncRows(refs.stateRows, current.stateRows, fields, 'kv state-row');
   syncRows(refs.metricRows, current.metricRows, metrics, 'kv state-row d-metric-row', info.type === 'elevator' ? '楼层' : undefined);
   // Empty live sections leave the scroll layout, but their cached containers can be reused.
