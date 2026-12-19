@@ -2,17 +2,20 @@
 import * as THREE from 'three';
 import { createEngine } from './core/engine';
 import { initPicking } from './core/interact';
+import { formatDeepLink, parseDeepLink } from './core/deeplink';
 import { CAMPUS, DATA_SOURCE } from './config/campus';
+import { resolveDataSource, type DataSourceEnv } from './config/data-source';
 import { buildCampus } from './world/campus';
 import { buildBuilding, type BuildingBuild } from './world/building';
 import type { PropHandle } from './world/props';
 import { store } from './data/store';
 import { MockTwinSource } from './data/mockSource';
 import { RestTwinSource, WsTwinSource, UnavailableTwinSource } from './data/remoteSource';
-import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type CommandReceipt, type SourceHealth } from './data/types';
-import { createHud } from './ui/hud';
+import { ASSET_TYPE_NAME, floorLabel, type AssetInfo, type AssetState, type AssetType, type CommandReceipt, type SourceHealth } from './data/types';
+import { createHud, type HudLogTarget } from './ui/hud';
 import { renderDetail, type DetailButton } from './ui/detail';
-import type { InteriorPlan, PlannedRoom } from './world/interior-plan';
+import { createSearchOverlay, type SearchRoomItem } from './ui/search';
+import type { InteriorPlan, PlannedRoom, RoomKind } from './world/interior-plan';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const engine = (() => {
@@ -25,11 +28,35 @@ const engine = (() => {
 })();
 const campus = buildCampus();
 engine.scene.add(campus.group);
+const ROOM_KIND_LABEL: Record<RoomKind, string> = {
+  reception: '接待前厅', exhibition: '展示空间', cafe: '咖啡茶歇', lounge: '休闲会客',
+  work: '办公区域', meeting: '会议空间', studio: '协作工作室', library: '阅览档案',
+  training: '培训教室', executive: '管理办公', lab: '实验测试', workshop: '工坊制作',
+  rack: '机房机柜', noc: '监控值守', utility: '设备间', auditorium: '报告厅',
+  dining: '餐饮空间', seminar: '研讨交流'
+};
+const STATUS_ORDER: Record<AssetState['status'], number> = {
+  alarm: 0, warning: 1, offline: 2, online: 3, unknown: 4
+};
+const allRooms: SearchRoomItem[] = [];
 const buildings = CAMPUS.buildings.map(buildBuilding);
 const handles = new Map<string, PropHandle>();
 for (const building of buildings) {
   engine.scene.add(building.group);
-  for (const floor of building.floors) {
+  building.floors.forEach((floor, floorIdx) => {
+    const plan = floor.group.userData.interiorPlan as InteriorPlan | undefined;
+    if (plan) {
+      for (const room of plan.rooms) {
+        allRooms.push({
+          id: room.id,
+          title: room.title,
+          kind: room.kind,
+          buildingId: building.cfg.id,
+          buildingName: building.cfg.name,
+          floorIdx
+        });
+      }
+    }
     for (const asset of floor.assets) {
       store.register(asset.info);
       if (asset.handle) handles.set(asset.info.id, asset.handle);
@@ -38,7 +65,7 @@ for (const building of buildings) {
     for (const pick of floor.instPicks) {
       pick.mesh.userData.pick = { kind: 'asset', id: '', resolve: pick.resolve };
     }
-  }
+  });
 }
 
 let mode: 'campus' | 'building' | 'floor' = 'campus';
@@ -51,17 +78,52 @@ let selectedId: string | null = null;
 let unsubscribeDetail: (() => void) | null = null;
 let hoverBuildingId: string | null = null;
 let lastBuildingNavigation = -Infinity;
+let userMovedCamera = false;
+let suppressHashSync = false;
+let hasWrittenHash = false;
+engine.controls.addEventListener('start', () => { userMovedCamera = true; });
 const selection = new THREE.Box3Helper(new THREE.Box3(), 0x678b69);
 selection.name = 'asset-selection';
 selection.visible = false;
 engine.scene.add(selection);
+
+const statistics: [string, AssetType[]][] = [
+  ['工位', ['desk']], ['照明', ['light']],
+  ['消防设备', ['fireExtinguisher', 'smokeDetector', 'hydrant', 'alarmPoint', 'exitSign']],
+  ['电梯', ['elevator']], ['摄像头', ['cctv']], ['传感器', ['sensor']]
+];
+
+function syncHash() {
+  if (suppressHashSync) return;
+  const next = formatDeepLink({
+    buildingId: currentBuilding?.cfg.id,
+    floorIdx: currentFloor >= 0 ? currentFloor : undefined,
+    roomId: currentRoom || undefined,
+    assetId: selectedId || undefined
+  });
+  if (!next && !hasWrittenHash && !window.location.hash) return;
+  hasWrittenHash = Boolean(next);
+  if (window.location.hash === next) return;
+  const url = next || `${window.location.pathname}${window.location.search}`;
+  try { window.history.replaceState(null, '', url); } catch { /* ignore restricted history */ }
+}
+
+function resolveLogTarget(text: string): HudLogTarget | undefined {
+  const matches = text.match(/\b[A-Z](?:-F\d+-[A-Z0-9-]+|-EL\d+)\b/g);
+  if (!matches) return undefined;
+  for (const id of matches) {
+    if (store.assets.has(id)) return { kind: 'asset', id };
+  }
+  return undefined;
+}
 
 function formatTime(hour: number) {
   const minutes = Math.round(hour * 60);
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
-const hud = createHud(document.getElementById('ui') as HTMLElement, {
+const uiRoot = document.getElementById('ui') as HTMLElement;
+const hud = createHud(uiRoot, {
   onBuilding: openBuilding,
   onFloor: enterFloor,
   onRoom: focusRoom,
@@ -86,19 +148,41 @@ const hud = createHud(document.getElementById('ui') as HTMLElement, {
     const target = engine.controls.target.clone();
     const offset = engine.camera.position.clone().sub(target);
     const distance = THREE.MathUtils.clamp(offset.length() * factor, engine.controls.minDistance, engine.controls.maxDistance);
+    userMovedCamera = true;
     engine.flyTo(target.clone().add(offset.normalize().multiplyScalar(distance)), target, 0.35);
-  }
+  },
+  onSearch: () => search.toggle(),
+  onStatClick: handleStatClick,
+  onLogTarget: handleLogTarget,
+  onSelectAsset(id) {
+    showAssetDetail(id);
+    hud.closeNav();
+  },
+  onNavOpen: () => search.close(false)
+});
+const search = createSearchOverlay(uiRoot, {
+  getRooms: () => allRooms,
+  getAssets: () => Array.from(store.assets.values(), info => ({
+    info,
+    status: store.getState(info.id)?.status ?? 'unknown'
+  }))
+}, {
+  onSelectRoom: room => navigateToRoom(room.buildingId, room.floorIdx, room.id),
+  onSelectAsset: asset => navigateToAsset(asset.id, true),
+  onOpenChange: open => { if (open) hud.closeNav(); }
 });
 hud.setBuildings(CAMPUS.buildings.map(b => ({ id: b.id, name: b.name, desc: b.desc, floors: b.floors })));
 hud.setContext('campus');
 hud.setView('perspective');
 hud.setClock('10:00');
-store.onLog(text => hud.pushLog(text));
+store.onLog(text => hud.pushLog(text, resolveLogTarget(text)));
 store.onAlarm(on => hud.alarm(on));
-const source = DATA_SOURCE.mode === 'ws'
-  ? DATA_SOURCE.wsUrl ? new WsTwinSource(DATA_SOURCE.wsUrl) : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址')
-  : DATA_SOURCE.mode === 'rest'
-    ? DATA_SOURCE.restUrl ? new RestTwinSource(DATA_SOURCE.restUrl, DATA_SOURCE.restPollMs) : new UnavailableTwinSource('rest', '配置错误：未设置 REST 地址')
+const env = (import.meta as ImportMeta & { env?: DataSourceEnv }).env ?? {};
+const sourceConfig = resolveDataSource(DATA_SOURCE, window.location.search, env);
+const source = sourceConfig.mode === 'ws'
+  ? sourceConfig.wsUrl ? new WsTwinSource(sourceConfig.wsUrl) : new UnavailableTwinSource('ws', '配置错误：未设置 WebSocket 地址')
+  : sourceConfig.mode === 'rest'
+    ? sourceConfig.restUrl ? new RestTwinSource(sourceConfig.restUrl, sourceConfig.restPollMs) : new UnavailableTwinSource('rest', '配置错误：未设置 REST 地址')
     : new MockTwinSource();
 const sourcePresentationKey = (health: SourceHealth) => JSON.stringify([store.sourceLabel, health.kind, health.status, health.error]);
 let sourcePresentation = '';
@@ -138,12 +222,45 @@ function frame(box: THREE.Box3, duration = 1.0, samples?: THREE.Vector3[]) {
   engine.flyTo(center.clone().add(direction.multiplyScalar(distance * 1.04)), center, duration);
 }
 
+function updateRoomPanel() {
+  if (mode !== 'floor' || !currentBuilding || currentFloor < 0 || !currentRoom) {
+    hud.setRoomInfo(null);
+    return;
+  }
+  const plan = currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan | undefined;
+  const room = plan?.rooms.find(entry => entry.id === currentRoom);
+  if (!room) { hud.setRoomInfo(null); return; }
+  const devices = store.getAssetsByRoom(currentRoom)
+    .map(info => ({
+      id: info.id,
+      name: info.name,
+      typeLabel: ASSET_TYPE_NAME[info.type] ?? info.type,
+      status: store.getState(info.id)?.status ?? 'unknown',
+      selected: info.id === selectedId
+    }))
+    .sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || a.name.localeCompare(b.name, 'zh-CN'));
+  hud.setRoomInfo({
+    id: room.id,
+    title: room.title,
+    kindLabel: ROOM_KIND_LABEL[room.kind] ?? '空间',
+    devices
+  });
+}
+
 function clearRoomFocus() {
+  currentBuilding?.floors[currentFloor]?.setHighlightedRoom(null);
   setRoomLabels(true);
   currentRoom = '';
   hud.setRoom('');
+  hud.setRoomInfo(null);
+}
+function exitRoomFocus() {
+  if (mode !== 'floor' || !currentRoom) return;
+  resetView();
+  syncHash();
 }
 function resetView(duration = 1.0) {
+  userMovedCamera = false;
   clearRoomFocus();
   engine.scene.updateMatrixWorld(true);
   if (mode === 'floor' && currentBuilding) {
@@ -179,10 +296,14 @@ function focusRoom(id: string) {
   const plan = currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan;
   const room = plan.rooms.find((entry: PlannedRoom) => entry.id === id);
   clearSelection();
-  if (!room) { resetView(); return; }
+  if (!room) { resetView(); syncHash(); return; }
+  userMovedCamera = false;
   currentRoom = room.id;
   view = 'perspective'; hud.setView(view); hud.setRoom(room.id);
+  currentBuilding.floors[currentFloor].setHighlightedRoom(room.id);
   setRoomLabels(false);
+  updateRoomPanel();
+  syncHash();
   const b = currentBuilding.cfg;
   const look = new THREE.Vector3(b.x + (room.x0 + room.x1) / 2, currentFloor * b.floorH + 1, b.z + (room.z0 + room.z1) / 2);
   const span = Math.max(room.x1 - room.x0, room.z1 - room.z0);
@@ -196,8 +317,12 @@ function syncScene() {
   for (const b of buildings) {
     b.group.visible = mode === 'campus' || b === currentBuilding;
     b.setHighlighted(b.cfg.id === hoverBuildingId || b === currentBuilding);
+    if (mode === 'floor') hud.positionBuildingLabel(b.cfg.id, 0, 0, false);
   }
-  hud.setContext(mode, currentBuilding?.cfg.id, currentFloor < 0 ? undefined : currentFloor);
+  const rooms = mode === 'floor' && currentBuilding && currentFloor >= 0
+    ? (currentBuilding.floors[currentFloor].group.userData.interiorPlan as InteriorPlan).rooms.map(r => ({ id: r.id, title: r.title }))
+    : undefined;
+  hud.setContext(mode, currentBuilding?.cfg.id, currentFloor < 0 ? undefined : currentFloor, rooms);
   hud.setExploded(exploded);
   hud.tooltip(null);
 }
@@ -215,6 +340,7 @@ function enterBuilding(id: string) {
   building.setExplodeTarget(0);
   syncScene();
   resetView();
+  syncHash();
 }
 function openBuilding(id: string) {
   lastBuildingNavigation = performance.now();
@@ -231,6 +357,7 @@ function enterFloor(index: number) {
   currentBuilding.setMode('floor', index);
   syncScene();
   resetView();
+  syncHash();
 }
 function goBuildingLevel() {
   if (!currentBuilding) return;
@@ -243,6 +370,7 @@ function goBuildingLevel() {
   currentBuilding.setExplodeTarget(0);
   syncScene();
   resetView();
+  syncHash();
 }
 function goCampus() {
   clearRoomFocus();
@@ -254,6 +382,7 @@ function goCampus() {
   exploded = false;
   syncScene();
   resetView();
+  syncHash();
 }
 function toggleExploded() {
   if (!currentBuilding || mode !== 'building') return;
@@ -264,11 +393,68 @@ function toggleExploded() {
 }
 
 function clearSelection() {
+  const hadSelection = selectedId !== null;
   selectedId = null;
   unsubscribeDetail?.();
   unsubscribeDetail = null;
   selection.visible = false;
   hud.hideDetail();
+  if (hadSelection) {
+    if (currentRoom) updateRoomPanel();
+    syncHash();
+  }
+}
+function focusAsset(id: string) {
+  const box = assetBounds(id);
+  if (!box) return;
+  userMovedCamera = false;
+  frame(box.clone().expandByScalar(1.7), 0.7);
+}
+function navigateToRoom(buildingId: string, floorIdx: number, roomId: string) {
+  const building = buildings.find(b => b.cfg.id === buildingId);
+  if (!building) return;
+  suppressHashSync = true;
+  try {
+    if (currentBuilding?.cfg.id !== buildingId) enterBuilding(buildingId);
+    if (mode !== 'floor' || currentFloor !== floorIdx) enterFloor(floorIdx);
+    if (mode === 'floor' && currentBuilding?.cfg.id === buildingId && currentFloor === floorIdx) focusRoom(roomId);
+    hud.closeNav();
+  } finally {
+    suppressHashSync = false;
+    syncHash();
+  }
+}
+function navigateToAsset(id: string, focus = true) {
+  const info = store.assets.get(id);
+  if (!info) return;
+  suppressHashSync = true;
+  try {
+    if (currentBuilding?.cfg.id !== info.buildingId) enterBuilding(info.buildingId);
+    if (currentBuilding && Number.isInteger(info.floorIdx) && info.floorIdx >= 0 && info.floorIdx < currentBuilding.cfg.floors) {
+      if (mode !== 'floor' || currentFloor !== info.floorIdx) enterFloor(info.floorIdx);
+    }
+    showAssetDetail(id);
+    if (focus) focusAsset(id);
+    hud.closeNav();
+  } finally {
+    suppressHashSync = false;
+    syncHash();
+  }
+}
+function handleStatClick(label: string) {
+  const entry = statistics.find(([name]) => name === label);
+  if (!entry) return;
+  const [, types] = entry;
+  const warnings = store.getWarningAssets(types);
+  if (warnings.length) {
+    navigateToAsset(warnings[0].id, true);
+    return;
+  }
+  search.open({ filter: 'asset', query: types.length === 1 ? label : '' });
+}
+function handleLogTarget(target: HudLogTarget) {
+  if (target.kind === 'asset') navigateToAsset(target.id, true);
+  else navigateToRoom(target.buildingId, target.floorIdx, target.roomId);
 }
 function detailButtons(info: AssetInfo, state: AssetState | undefined): DetailButton[] {
   const id = info.id;
@@ -327,7 +513,7 @@ function showAssetDetail(id: string) {
     const sensorMetrics = store.getSensorMetricFreshness(id);
     renderDetail(el, info, state, detailButtons(info, state), clearSelection, store.sourceLabel, {
       source: store.sourceHealth, ...store.getFreshness(id), pending: store.isCommandPending(id), sensorMetrics
-    });
+    }, () => focusAsset(id));
     // Only the open inspector needs an expiry wake; no polling or per-sensor timers.
     let nextExpiry = Infinity;
     sensorMetrics?.forEach(reading => {
@@ -355,15 +541,17 @@ function showAssetDetail(id: string) {
   unsubscribeDetail = () => { clearMetricExpiryTimer(); stopHealth(); stopFreshness(); stopCommand(); };
   const box = assetBounds(id);
   if (box) { selection.box.copy(box).expandByScalar(0.07); selection.visible = true; }
+  if (currentRoom) updateRoomPanel();
+  syncHash();
 }
 
 const escapeText = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-initPicking(engine, () => {
+const stopPicking = initPicking(engine, () => {
   if (mode === 'campus') return buildings.flatMap(b => b.pickMeshes);
   if (!currentBuilding) return [];
   if (mode === 'building' && !exploded) return currentBuilding.pickMeshes;
   return [
-    ...currentBuilding.floors.filter(f => f.group.visible).map(f => f.interior),
+    ...currentBuilding.floors.filter(f => f.group.visible).flatMap(f => f.pickRoots),
     ...currentBuilding.group.children.filter(c => c.name.startsWith('elevator-cab-') && c.visible)
   ];
 }, {
@@ -389,22 +577,111 @@ initPicking(engine, () => {
   onDoubleClick(pick) {
     if (pick?.data.kind === 'building') openBuilding(pick.data.id);
     else if (pick && performance.now() - lastBuildingNavigation > 500) {
-      const box = assetBounds(pick.data.id);
-      if (box) frame(box.clone().expandByScalar(1.7), 0.7);
+      focusAsset(pick.data.id);
     }
   }
 });
 
-window.addEventListener('keydown', event => {
-  if (event.defaultPrevented || (event.target as HTMLElement)?.matches('input, textarea, [contenteditable="true"]')) return;
+const onKeyDown = (event: KeyboardEvent) => {
+  if (event.defaultPrevented) return;
+  const target = event.target as HTMLElement | null;
+  const isEditing = Boolean(target?.matches('input, textarea, [contenteditable="true"]'));
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    search.toggle();
+    return;
+  }
+  if (isEditing) return;
+  if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    search.open({ filter: 'all', query: '' });
+    return;
+  }
   if (event.key === 'Escape') {
-    if (selectedId) clearSelection();
+    if (search.isOpen) search.close(true);
+    else if (selectedId) clearSelection();
+    else if (mode === 'floor' && currentRoom) exitRoomFocus();
     else if (mode === 'floor') goBuildingLevel();
     else if (mode === 'building') goCampus();
-  } else if (event.key.toLowerCase() === 'e') toggleExploded();
+  } else if (event.key.toLowerCase() === 'e' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    toggleExploded();
+  }
+};
+window.addEventListener('keydown', onKeyDown);
+
+let canvasRect = canvas.getBoundingClientRect();
+const updateCanvasRect = () => { canvasRect = canvas.getBoundingClientRect(); };
+const canvasResizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateCanvasRect) : null;
+canvasResizeObserver?.observe(canvas);
+window.addEventListener('scroll', updateCanvasRect, { passive: true });
+let resizeRaf = 0;
+const onWindowResize = () => {
+  updateCanvasRect();
+  if (userMovedCamera || mode !== 'campus' || currentRoom) return;
+  if (resizeRaf) cancelAnimationFrame(resizeRaf);
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = 0;
+    if (!userMovedCamera && mode === 'campus' && !currentRoom) resetView(0);
+  });
+};
+window.addEventListener('resize', onWindowResize);
+
+function restoreDeepLink(hash: string): boolean {
+  const link = parseDeepLink(hash);
+  if (!link) return false;
+  let applied = false;
+  suppressHashSync = true;
+  try {
+    if (link.assetId && store.assets.has(link.assetId)) {
+      const info = store.assets.get(link.assetId)!;
+      enterBuilding(info.buildingId);
+      if (currentBuilding && Number.isInteger(info.floorIdx) && info.floorIdx >= 0 && info.floorIdx < currentBuilding.cfg.floors) {
+        enterFloor(info.floorIdx);
+        if (link.roomId) {
+          const plan = currentBuilding.floors[info.floorIdx].group.userData.interiorPlan as InteriorPlan;
+          if (plan.rooms.some(r => r.id === link.roomId)) focusRoom(link.roomId);
+        }
+      }
+      showAssetDetail(link.assetId);
+      focusAsset(link.assetId);
+      applied = true;
+    } else if (link.buildingId) {
+      const building = buildings.find(b => b.cfg.id === link.buildingId);
+      if (building) {
+        enterBuilding(building.cfg.id);
+        if (link.floorIdx !== undefined && link.floorIdx >= 0 && link.floorIdx < building.cfg.floors) {
+          enterFloor(link.floorIdx);
+          if (link.roomId) {
+            const plan = building.floors[link.floorIdx].group.userData.interiorPlan as InteriorPlan;
+            if (plan.rooms.some(r => r.id === link.roomId)) focusRoom(link.roomId);
+          }
+        }
+        applied = true;
+      }
+    }
+  } finally {
+    suppressHashSync = false;
+    if (applied) {
+      hasWrittenHash = true;
+      syncHash();
+    }
+  }
+  return applied;
+}
+
+const onHashChange = () => {
+  if (!window.location.hash) {
+    if (mode !== 'campus' || selectedId) goCampus();
+  } else {
+    restoreDeepLink(window.location.hash);
+  }
+};
+window.addEventListener('hashchange', onHashChange);
+
+requestAnimationFrame(() => {
+  updateCanvasRect();
+  if (!restoreDeepLink(window.location.hash)) resetView(0);
 });
-window.addEventListener('resize', () => requestAnimationFrame(() => resetView(0)));
-requestAnimationFrame(() => resetView(0));
 
 const projection = new THREE.Vector3();
 let frames = 0, fpsStarted = performance.now();
@@ -412,26 +689,23 @@ engine.onTick((dt, time) => {
   const env = { alarm: store.alarmActive, night: engine.nightFactor };
   if (campus.group.visible) campus.update(dt, time, env);
   for (const b of buildings) if (b.group.visible) b.update(dt, time, env);
-  const rect = canvas.getBoundingClientRect();
-  for (const b of buildings) {
-    const height = b.cfg.floors * b.cfg.floorH + (exploded && b === currentBuilding ? (b.cfg.floors - 1) * b.cfg.floorH : 0) + 2.4;
-    projection.set(b.cfg.x, height, b.cfg.z).project(engine.camera);
-    const x = rect.left + (projection.x + 1) * rect.width / 2;
-    const y = rect.top + (1 - projection.y) * rect.height / 2;
-    const visible = mode !== 'floor' && b.group.visible && projection.z > -1 && projection.z < 1 &&
-      x > rect.left + 40 && x < rect.right - 40 && y > rect.top + 50 && y < rect.bottom - 35;
-    hud.positionBuildingLabel(b.cfg.id, x, y, visible);
+  if (mode !== 'floor') {
+    const rect = canvasRect;
+    for (const b of buildings) {
+      const height = b.cfg.floors * b.cfg.floorH + (exploded && b === currentBuilding ? (b.cfg.floors - 1) * b.cfg.floorH : 0) + 2.4;
+      projection.set(b.cfg.x, height, b.cfg.z).project(engine.camera);
+      const x = rect.left + (projection.x + 1) * rect.width / 2;
+      const y = rect.top + (1 - projection.y) * rect.height / 2;
+      const visible = b.group.visible && projection.z > -1 && projection.z < 1 &&
+        x > rect.left + 40 && x < rect.right - 40 && y > rect.top + 50 && y < rect.bottom - 35;
+      hud.positionBuildingLabel(b.cfg.id, x, y, visible);
+    }
   }
   frames++;
   const now = performance.now();
   if (now - fpsStarted > 900) { hud.setFps(Math.round(frames * 1000 / (now - fpsStarted))); frames = 0; fpsStarted = now; }
 });
 
-const statistics: [string, string[]][] = [
-  ['工位', ['desk']], ['照明', ['light']],
-  ['消防设备', ['fireExtinguisher', 'smokeDetector', 'hydrant', 'alarmPoint', 'exitSign']],
-  ['电梯', ['elevator']], ['摄像头', ['cctv']], ['传感器', ['sensor']]
-];
 function refreshStats() {
   hud.setStats(statistics.map(([label, types]) => {
     let total = 0, warning = 0;
@@ -439,11 +713,42 @@ function refreshStats() {
     return { label, value: warning ? `${total.toLocaleString()} · ${warning} 告警` : total.toLocaleString() };
   }));
 }
+let statsQueued = false;
+const scheduleStatsRefresh = () => {
+  if (statsQueued) return;
+  statsQueued = true;
+  queueMicrotask(() => {
+    statsQueued = false;
+    refreshStats();
+    if (currentRoom) updateRoomPanel();
+  });
+};
 refreshStats();
-setInterval(refreshStats, 2000);
+const stopStats = store.onStatsChange(scheduleStatsRefresh);
+
+let disposed = false;
+function dispose() {
+  if (disposed) return;
+  disposed = true;
+  if (resizeRaf) cancelAnimationFrame(resizeRaf);
+  resizeRaf = 0;
+  clearSelection();
+  stopStats();
+  stopPicking();
+  search.dispose();
+  canvasResizeObserver?.disconnect();
+  window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('scroll', updateCanvasRect);
+  window.removeEventListener('resize', onWindowResize);
+  window.removeEventListener('hashchange', onHashChange);
+  source.stop();
+  for (const building of buildings) building.dispose();
+  engine.dispose();
+}
 
 // 运行期诊断接口，沿用原入口并暴露真实场景，便于模型定位与联调。
 (window as unknown as Record<string, unknown>).__twin = {
   store, engine, buildings, enterBuilding, enterFloor, goCampus, showAssetDetail,
-  resetView, get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded, roomId: currentRoom }; }
+  focusRoom, exitRoomFocus, resetView, search, dispose,
+  get context() { return { mode, buildingId: currentBuilding?.cfg.id, floorIdx: currentFloor, view, exploded, roomId: currentRoom, selectedId }; }
 };

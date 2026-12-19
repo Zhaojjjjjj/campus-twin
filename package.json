@@ -7,7 +7,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "playwright test"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "playwright test",
+    "test:unit": "playwright test -c playwright.unit.config.ts",
+    "test:campus": "playwright test --project=campus",
+    "test:tidewalk": "playwright test --project=tidewalk"
   },
   "dependencies": {
     "three": "0.170.0"

@@ -20,6 +20,7 @@ export interface BuildingBuild {
   setMode(mode: BuildingMode, activeFloor?: number): void;
   setExplodeTarget(k: number): void;
   setHighlighted(on: boolean): void;
+  dispose(): void;
 }
 
 export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
@@ -46,11 +47,22 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     group.add(label);
   }
 
+  const shaftDoorsByCab = new Map<string, Map<number, { setOpening(k: number): void }>>();
+  floors.forEach((floor, i) => {
+    for (const door of floor.shaftDoors) {
+      let byFloor = shaftDoorsByCab.get(door.pickId);
+      if (!byFloor) { byFloor = new Map(); shaftDoorsByCab.set(door.pickId, byFloor); }
+      byFloor.set(i + 1, door);
+    }
+  });
+
   const cabs: {
     object: THREE.Group;
     id: string;
     tel: ElevatorTelemetry;
     opening: number;
+    lastFloor: number;
+    lastOpening: number;
     left: THREE.Mesh;
     right: THREE.Mesh;
   }[] = [];
@@ -82,11 +94,11 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     cab.rotation.y = -Math.PI / 2;
     group.add(cab);
     cabs.push({
-      object: cab, id, left: leftDoor, right: rightDoor, opening: 0,
+      object: cab, id, left: leftDoor, right: rightDoor, opening: 0, lastFloor: 1, lastOpening: 0,
       tel: { id, y: 0.3, floor: 1, door: 0, status: 'idle', targetFloor: 1, loadPct: 0 }
     });
   }
-  store.onElevator(tel => {
+  const stopElevator = store.onElevator(tel => {
     const cab = cabs.find(c => c.id === tel.id);
     if (cab) cab.tel = tel;
   });
@@ -135,14 +147,21 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
       const floorFraction = (cab.tel.y - 0.3) / cfg.floorH;
       const desiredY = cab.tel.y + (mode === 'building' ? explode * gap * floorFraction : 0);
       cab.object.position.y += (desiredY - cab.object.position.y) * (1 - Math.exp(-dt * 9));
-      cab.opening += (cab.tel.door - cab.opening) * (1 - Math.exp(-dt * 8));
-      cab.left.position.x = -0.4 - cab.opening * 0.78;
-      cab.right.position.x = 0.4 + cab.opening * 0.78;
-      floors.forEach((floor, i) => {
-        for (const door of floor.shaftDoors) {
-          if (door.pickId === cab.id) door.setOpening(cab.tel.floor === i + 1 ? cab.opening : 0);
+      const nextOpening = cab.opening + (cab.tel.door - cab.opening) * (1 - Math.exp(-dt * 8));
+      cab.opening = Math.abs(cab.tel.door - nextOpening) < 1e-4 ? cab.tel.door : nextOpening;
+      const floorChanged = cab.tel.floor !== cab.lastFloor;
+      const openingChanged = Math.abs(cab.opening - cab.lastOpening) > 1e-5;
+      if (floorChanged || openingChanged) {
+        cab.left.position.x = -0.4 - cab.opening * 0.78;
+        cab.right.position.x = 0.4 + cab.opening * 0.78;
+        const doors = shaftDoorsByCab.get(cab.id);
+        if (doors) {
+          if (floorChanged) doors.get(cab.lastFloor)?.setOpening(0);
+          doors.get(cab.tel.floor)?.setOpening(cab.opening);
         }
-      });
+        cab.lastFloor = cab.tel.floor;
+        cab.lastOpening = cab.opening;
+      }
       cab.object.visible = (mode === 'building' && explode > 0.01) ||
         (mode === 'floor' && Math.abs(floorFraction - activeFloor) < 0.65);
     }
@@ -166,6 +185,10 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     cfg, group, floors, elevatorIds, pickMeshes: facade.pickMeshes,
     applyState, update, setMode,
     setExplodeTarget(k) { explodeTarget = Math.max(0, Math.min(1, k)); },
-    setHighlighted(on) { facade.setHighlighted(on); }
+    setHighlighted(on) { facade.setHighlighted(on); },
+    dispose() {
+      stopElevator();
+      for (const floor of floors) floor.setActive(false);
+    }
   };
 }

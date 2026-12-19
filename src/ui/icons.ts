@@ -3,7 +3,8 @@ export type IconName =
   | 'menu' | 'close' | 'chevron' | 'home' | 'perspective' | 'top' | 'reset'
   | 'plus' | 'minus' | 'sun' | 'moon' | 'layers' | 'shield' | 'data' | 'pin'
   | 'check' | 'clock' | 'warning' | 'desk' | 'light' | 'extinguisher' | 'smoke'
-  | 'hydrant' | 'alarm' | 'exit' | 'door' | 'elevator' | 'cctv' | 'sensor';
+  | 'hydrant' | 'alarm' | 'exit' | 'door' | 'elevator' | 'cctv' | 'sensor'
+  | 'search' | 'focus';
 
 const paths: Record<IconName, string> = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
@@ -34,7 +35,9 @@ const paths: Record<IconName, string> = {
   door: '<path d="M4 21h16M6 21V3h12v18M14 12h.01"/>',
   elevator: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M12 10v11M4 10h16m-9-3-2-2-2 2m6-2 2 2 2-2"/>',
   cctv: '<path d="m3 5 13 3-2 7-13-3 2-7ZM16 9l5-1-2 7-5-1M8 14v5h8M5 19h6"/>',
-  sensor: '<path d="M9 5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0V5ZM12 7v10M18 6h3M18 10h2"/><circle cx="12" cy="18" r="1"/>'
+  sensor: '<path d="M9 5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0V5ZM12 7v10M18 6h3M18 10h2"/><circle cx="12" cy="18" r="1"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
+  focus: '<circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>'
 };
 
 export function icon(name: IconName): string {

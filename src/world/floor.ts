@@ -15,13 +15,30 @@ export interface InstPick { mesh: THREE.Object3D; resolve: (i: number) => string
 export interface FloorBuild {
   group: THREE.Group; interior: THREE.Group;
   assets: { info: AssetInfo; handle?: PropHandle }[]; instPicks: InstPick[];
+  pickRoots: THREE.Object3D[];
   shaftDoors: { setOpening(k: number): void; pickId: string }[];
   shaftStops: { x: number; z: number }[];
   setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
   setRoomLabelsVisible(visible: boolean): void;
+  setHighlightedRoom(roomId: string | null): void;
   update(dt: number, time: number, env: PropEnv): void;
 }
 const TOP = 0.3;
+const noopRaycast = () => {};
+const roomHighlightFillGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+const roomHighlightEdgeGeo = new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(-0.5, 0, -0.5),
+  new THREE.Vector3(0.5, 0, -0.5),
+  new THREE.Vector3(0.5, 0, 0.5),
+  new THREE.Vector3(-0.5, 0, 0.5)
+]);
+const roomHighlightFillMat = new THREE.MeshBasicMaterial({
+  color: 0x3c5346, transparent: true, opacity: 0.08, depthWrite: false,
+  side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+});
+const roomHighlightEdgeMat = new THREE.LineBasicMaterial({
+  color: 0x3c5346, transparent: true, opacity: 0.85, depthTest: false
+});
 const box = (w: number,h: number,d: number) => new THREE.BoxGeometry(w,h,d);
 const join = (geometries: THREE.BufferGeometry[]) => mergeGeometries(geometries.map(g => g.index ? g.toNonIndexed() : g))!;
 /** Product prototypes are built once, then instanced once per material on each floor. */
@@ -178,6 +195,27 @@ function serverRackGeometry() {
   return { shell: join(shell), panels: join(panels), metal: join(metal) };
 }
 const rackGeo = serverRackGeometry();
+const lampFrameGeometry = join([
+  box(.66, .065, .03).translate(0, 0, -.315),
+  box(.66, .065, .03).translate(0, 0, .315),
+  box(.03, .065, .60).translate(-.315, 0, 0),
+  box(.03, .065, .60).translate(.315, 0, 0)
+]);
+const lampPanelGeo = box(.60, .045, .60);
+const rackLedGeo = box(.06, .025, .012).translate(.31, 1.84, .372);
+const backMeshMaterials = new Map<number, THREE.MeshStandardMaterial>();
+function backMeshMaterialFor(fabricColor: number): THREE.MeshStandardMaterial {
+  let mat = backMeshMaterials.get(fabricColor);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(fabricColor).multiplyScalar(.72),
+      roughness: .96,
+      side: THREE.DoubleSide
+    });
+    backMeshMaterials.set(fabricColor, mat);
+  }
+  return mat;
+}
 const screenMaterial=new THREE.MeshBasicMaterial({color:0xffffff});
 const smokeGeo=join([new THREE.CylinderGeometry(0.09,0.105,0.04,14),new THREE.SphereGeometry(0.018,6,6).translate(0,-0.03,0)]);
 
@@ -246,16 +284,27 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   const deskById=new Map(desks.map((d,i)=>[d.id,i]));
   const chairMeshes: THREE.InstancedMesh[] = [];
   let screenMesh:THREE.InstancedMesh|undefined;
+  let active: boolean | undefined;
+  let lighting = false;
+  let lampsDirty = false;
+  let smokeDirty = false;
+  let desksDirty = false;
   function refreshDesk(i:number,recalculateBounds=true){
     const d=desks[i];if(!screenMesh||!d)return;
     const offset=d.occupied?.50:.65;
     dummy.position.set(d.x+Math.sin(d.rotY)*offset,TOP,d.z+Math.cos(d.rotY)*offset);dummy.rotation.set(0,d.rotY,0);dummy.scale.set(1,1,1);dummy.updateMatrix();
+    const deferred = active === false;
     for (const mesh of chairMeshes) {
-      mesh.setMatrixAt(i,dummy.matrix);mesh.instanceMatrix.needsUpdate=true;
-      // InstancedMesh does not invalidate its cached culling/raycast bounds when an instance moves.
-      if (recalculateBounds) { mesh.computeBoundingBox(); mesh.computeBoundingSphere(); }
+      mesh.setMatrixAt(i,dummy.matrix);
+      if (!deferred) {
+        mesh.instanceMatrix.needsUpdate=true;
+        // InstancedMesh does not invalidate its cached culling/raycast bounds when an instance moves.
+        if (recalculateBounds) { mesh.computeBoundingBox(); mesh.computeBoundingSphere(); }
+      }
     }
-    screenMesh.setColorAt(i,color.setHex(d.occupied?0xffffff:0x718078));if(screenMesh.instanceColor)screenMesh.instanceColor.needsUpdate=true;
+    screenMesh.setColorAt(i,color.setHex(d.occupied?0xffffff:0x718078));
+    if (deferred) desksDirty = true;
+    else if (screenMesh.instanceColor) screenMesh.instanceColor.needsUpdate=true;
   }
   if(desks.length){
     const tableMat=furnishingMaterial('oak',plan.palette.timber);
@@ -263,7 +312,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     const deskUnderframe=meshInstances(deskFrameGeo,MAT.metal,desks,TOP);deskUnderframe.name='interior-workstation-underframes';
     const deskHardware=meshInstances(deskHardwareGeo,MAT.dark,desks,TOP);deskHardware.name='interior-workstation-cable-trays-grommets-feet';
     const upholstery=furnishingMaterial('fabric',plan.palette.fabric);
-    const backMeshMaterial=new THREE.MeshStandardMaterial({color:new THREE.Color(plan.palette.fabric).multiplyScalar(.72),roughness:.96,side:THREE.DoubleSide});
+    const backMeshMaterial=backMeshMaterialFor(plan.palette.fabric);
     for (const [name, geometry, material] of [
       ['frame',chairGeo.frame,MAT.metal],['hardware',chairGeo.hardware,MAT.dark],
       ['upholstery',chairGeo.upholstery,upholstery],['mesh',chairGeo.mesh,backMeshMaterial]
@@ -280,14 +329,15 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     for(const mesh of [deskMesh,deskUnderframe,deskHardware])instPicks.push({mesh,resolve:i=>desks[i]?.id??''});
   }
   const ceilY=b.floorH-0.25;
-  const lampFrameGeometry = join([box(.66,.065,.03).translate(0,0,-.315),box(.66,.065,.03).translate(0,0,.315),box(.03,.065,.60).translate(-.315,0,0),box(.03,.065,.60).translate(.315,0,0)]);
   const lampFrame=meshInstances(lampFrameGeometry,MAT.metal,lightData,ceilY-.08);lampFrame.name='interior-light-frames';
-  const lamps=meshInstances(box(.60,.045,.60),screenMaterial,lightData,ceilY-.115);lamps.name='interior-light-panels';lamps.castShadow=false;
+  const lamps=meshInstances(lampPanelGeo,screenMaterial,lightData,ceilY-.115);lamps.name='interior-light-panels';lamps.castShadow=false;
   const lightById=new Map(lightData.map((p,i)=>[p.id,i]));
   lightData.forEach((p,i)=>{lamps.setColorAt(i,color.setHex(0xffedc8));assets.push({info:makeInfo('light',p.id,`${fid}F-照明灯 ${i+1}`,p.room,{型号:'LED 600×600 面板灯',功率:'36W'})});});
   instPicks.push({mesh:lamps,resolve:i=>lightData[i]?.id??''});
   const smoke=meshInstances(smokeGeo,screenMaterial,smokeData,ceilY-.13);smoke.castShadow=false;
-  const smokeById=new Map(smokeData.map((p,i)=>[p.id,i]));smokeData.forEach((p,i)=>{smoke.setColorAt(i,color.setHex(0xe9ece3));assets.push({info:makeInfo('smokeDetector',p.id,`${fid}F-烟感 ${i+1}`,p.room,{型号:'光电烟感（模拟）'})});});
+  const smokeById=new Map(smokeData.map((p,i)=>[p.id,i]));
+  const smokeHex=smokeData.map(()=>0xe9ece3);
+  smokeData.forEach((p,i)=>{smoke.setColorAt(i,color.setHex(0xe9ece3));assets.push({info:makeInfo('smokeDetector',p.id,`${fid}F-烟感 ${i+1}`,p.room,{型号:'光电烟感（模拟）'})});});
   instPicks.push({mesh:smoke,resolve:i=>smokeData[i]?.id??''});
 
   let rackLED:THREE.InstancedMesh|undefined;
@@ -295,7 +345,7 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     meshInstances(rackGeo.shell,MAT.rack,racks,TOP).name='interior-server-racks';
     meshInstances(rackGeo.panels,MAT.dark,racks,TOP).name='interior-rack-recessed-doors-service-panels';
     meshInstances(rackGeo.metal,MAT.metal,racks,TOP).name='interior-rack-rails-hardware-feet';
-    rackLED=meshInstances(box(.06,.025,.012).translate(.31,1.84,.372),screenMaterial,racks,TOP);
+    rackLED=meshInstances(rackLedGeo,screenMaterial,racks,TOP);
     rackLED.name='interior-rack-status-lights';rackLED.castShadow=false;
     racks.forEach((_r,i)=>rackLED!.setColorAt(i,color.setHex(0x6eb991)));
   }
@@ -315,8 +365,6 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   }
   register('exitSign','EX-3',`${fid}F-电梯厅疏散指示`,makeExitSign(new THREE.Vector3(plan.coreX+1.5,ceilY-2.45,.3)),undefined,{电池续航:'90min（示例）'});
   register('cctv','CC-3',`${fid}F-电梯厅摄像头`,makeCCTV(new THREE.Vector3(plan.coreX+1.2,Math.max(0,ceilY-3.15),.6),0));
-  let active: boolean | undefined;
-  let lighting = false;
   const lightOn = lightData.map(() => true);
   let enabledCount = lightOn.length;
   const pools = [-.30, 0, .30].map((fraction, zone) => {
@@ -333,6 +381,39 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     roomLabelsVisible = visible;
     for (const label of roomLabels) label.visible = visible;
   }
+  const roomById = new Map(plan.rooms.map(room => [room.id, room]));
+  const roomHighlight = new THREE.Group();
+  roomHighlight.name = 'interior-room-highlight';
+  roomHighlight.visible = false;
+  const roomHighlightFill = new THREE.Mesh(roomHighlightFillGeo, roomHighlightFillMat);
+  roomHighlightFill.raycast = noopRaycast;
+  roomHighlightFill.renderOrder = 1;
+  const roomHighlightEdge = new THREE.LineLoop(roomHighlightEdgeGeo, roomHighlightEdgeMat);
+  roomHighlightEdge.raycast = noopRaycast;
+  roomHighlightEdge.renderOrder = 2;
+  roomHighlight.add(roomHighlightFill, roomHighlightEdge);
+  interior.add(roomHighlight);
+  let highlightedRoomId: string | null = null;
+  function setHighlightedRoom(roomId: string | null) {
+    const next = roomId && roomById.has(roomId) ? roomId : null;
+    if (highlightedRoomId === next) return;
+    highlightedRoomId = next;
+    if (!next) {
+      roomHighlight.visible = false;
+      return;
+    }
+    const room = roomById.get(next)!;
+    const w = Math.max(0.2, room.x1 - room.x0);
+    const d = Math.max(0.2, room.z1 - room.z0);
+    roomHighlight.position.set((room.x0 + room.x1) / 2, TOP + 0.026, (room.z0 + room.z1) / 2);
+    roomHighlight.scale.set(w, 1, d);
+    roomHighlight.visible = true;
+  }
+  const pickRoots: THREE.Object3D[] = [
+    ...Array.from(handles.values(), handle => handle.object),
+    ...instPicks.map(pick => pick.mesh),
+    ...architecture.shaftDoors.map(door => door.group)
+  ];
   const updateLightPools = () => {
     const ratio = enabledCount / Math.max(1, lightOn.length);
     pools.forEach(light => { light.intensity = lighting ? 23 * ratio : 0; });
@@ -345,24 +426,56 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
       if(lightOn[li]===on)return;
       lightOn[li]=on;enabledCount+=on?1:-1;
       lamps.setColorAt(li,color.setHex(on?0xffedc8:0x38413e));
-      if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;
+      if(active===false)lampsDirty=true;
+      else if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;
       if(lighting)updateLightPools();
       return;
     }
-    const di=deskById.get(id);if(di!==undefined){desks[di].occupied=state.occupied??false;refreshDesk(di);return;}
-    const si=smokeById.get(id);if(si!==undefined){smoke.setColorAt(si,color.setHex(state.status==='alarm'?0xe95a46:state.status==='offline'?0x808781:0xe9ece3));if(smoke.instanceColor)smoke.instanceColor.needsUpdate=true;}
+    const di=deskById.get(id);
+    if(di!==undefined){
+      const occupied=state.occupied??false;
+      if(desks[di].occupied===occupied)return;
+      desks[di].occupied=occupied;refreshDesk(di);return;
+    }
+    const si=smokeById.get(id);
+    if(si!==undefined){
+      const hex=state.status==='alarm'?0xe95a46:state.status==='offline'?0x808781:0xe9ece3;
+      if(smokeHex[si]===hex)return;
+      smokeHex[si]=hex;
+      smoke.setColorAt(si,color.setHex(hex));
+      if(active===false)smokeDirty=true;
+      else if(smoke.instanceColor)smoke.instanceColor.needsUpdate=true;
+    }
   }
   let ledTimer=0;
   function update(dt:number,time:number,env:PropEnv){for(const h of handles.values())h.tick?.(dt,time,env);if(rackLED){ledTimer+=dt;if(ledTimer>.5){ledTimer=0;for(let i=0;i<racks.length;i++)rackLED.setColorAt(i,color.setHex((i+Math.floor(time*2))%5===0?0x456e6d:0x6eb991));if(rackLED.instanceColor)rackLED.instanceColor.needsUpdate=true;}}}
   function setActive(on:boolean, lightPools=on){
     // 即使已停用，也要收回此后直接触发的演示；共享材质和常驻楼层保留。
-    if(!on)for(const handle of handles.values())handle.cancelDemo?.();
+    if(!on){
+      for(const handle of handles.values())handle.cancelDemo?.();
+      setHighlightedRoom(null);
+    }
     const nextLighting=on&&lightPools;
     if(active===on&&lighting===nextLighting)return;
     if(active!==on){interior.visible=on;architecture.setCutaway(on);}
     active=on;lighting=nextLighting;
+    if(on){
+      if(lampsDirty){
+        if(lamps.instanceColor)lamps.instanceColor.needsUpdate=true;
+        lampsDirty=false;
+      }
+      if(smokeDirty){
+        if(smoke.instanceColor)smoke.instanceColor.needsUpdate=true;
+        smokeDirty=false;
+      }
+      if(desksDirty){
+        for(const mesh of chairMeshes){mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();}
+        if(screenMesh?.instanceColor)screenMesh.instanceColor.needsUpdate=true;
+        desksDirty=false;
+      }
+    }
     pools.forEach(light=>{light.visible=lighting;});
     updateLightPools();
   }
-  return {group,interior,assets,instPicks,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,applyState,update};
+  return {group,interior,assets,instPicks,pickRoots,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setHighlightedRoom,applyState,update};
 }

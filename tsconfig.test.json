@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "/src/*": ["src/*"],
+      "/node_modules/three/build/three.module.js": ["node_modules/@types/three/index.d.ts"],
+      "/node_modules/.vite/deps/three.js": ["node_modules/@types/three/index.d.ts"]
+    }
+  },
+  "include": ["src", "tests", "vite.config.ts", "playwright.config.ts", "playwright.unit.config.ts"]
+}

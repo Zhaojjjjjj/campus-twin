@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import * as THREE from 'three';
 import { CAMPUS } from '../src/config/campus';
 import { buildFloor, type FloorBuild } from '../src/world/floor';
+import type { AssetState } from '../src/data/types';
 
 // Geometry tests run in Node; Canvas2D calls retain pixel buffers but do not render or upload textures.
 const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -157,7 +158,7 @@ test('occupancy moves every chair material batch, changes screens and refreshes 
   const before = chairs.map(mesh => ({ matrix: instanceMatrix(mesh, 0), neighbor: instanceMatrix(mesh, 1), version: mesh.instanceMatrix.version }));
   const deskBefore = instanceMatrix(desk, 0), screenMatrix = instanceMatrix(screen, 0);
   const toward = new THREE.Vector3(0, 0, -1).transformDirection(deskBefore).multiplyScalar(.15);
-  floor.applyState(deskPick.resolve(0), { occupied: true });
+  floor.applyState(deskPick.resolve(0), { occupied: true } as AssetState);
   chairs.forEach((mesh, index) => {
     const previous = before[index];
     const moved = new THREE.Vector3().setFromMatrixPosition(instanceMatrix(mesh, 0)).sub(new THREE.Vector3().setFromMatrixPosition(previous.matrix));
@@ -171,7 +172,7 @@ test('occupancy moves every chair material batch, changes screens and refreshes 
   expect(occupiedColor.equals(screenBefore)).toBe(false); expect(unchangedColor.equals(neighborColor)).toBe(true);
   expect(instanceMatrix(desk, 0).elements).toEqual(deskBefore.elements);
   expect(instanceMatrix(screen, 0).elements).toEqual(screenMatrix.elements);
-  floor.applyState(deskPick.resolve(0), { occupied: false });
+  floor.applyState(deskPick.resolve(0), { occupied: false } as AssetState);
   chairs.forEach((mesh, index) => {
     expect(instanceMatrix(mesh, 0).elements, mesh.name).toEqual(before[index].matrix.elements); expectCurrentBounds(mesh);
   });
@@ -179,7 +180,7 @@ test('occupancy moves every chair material batch, changes screens and refreshes 
   // Exercise every instance through both directions, including rotated workstations.
   for (const occupied of [false, true, false]) {
     for (let i = 0; i < desk.count; i++) {
-      floor.applyState(deskPick.resolve(i), { occupied });
+      floor.applyState(deskPick.resolve(i), { occupied } as AssetState);
       const relative = instanceMatrix(desk, i).invert().multiply(instanceMatrix(chairs[0], i));
       expect(new THREE.Vector3().setFromMatrixPosition(relative).distanceTo(new THREE.Vector3(0, 0, occupied ? .5 : .65))).toBeLessThan(1e-5);
       for (const mesh of chairs) expect(instanceMatrix(mesh, i).elements).toEqual(instanceMatrix(chairs[0], i).elements);
@@ -197,7 +198,7 @@ test('all station parts stay inside the reserved 1.65 by 2.04m footprint and sha
     expect(products).toHaveLength(10);
     const deskId = floor.instPicks.find(pick => pick.mesh === top)!.resolve(0);
     for (const occupied of [false, true]) {
-      floor.applyState(deskId, { occupied });
+      floor.applyState(deskId, { occupied } as AssetState);
       for (const product of products) {
         expect(product.count).toBe(top.count); expect(Array.isArray(product.material)).toBe(false);
         expect(product.geometry).toBe(batch(first, product.name).geometry);

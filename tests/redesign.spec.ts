@@ -1,25 +1,4 @@
 import { test, expect, type Page } from '@playwright/test';
-import type { Engine } from '../src/core/engine';
-import type { BuildingBuild } from '../src/world/building';
-import type { AssetInfo, AssetState } from '../src/data/types';
-
-interface TwinDebug {
-  store: {
-    assets: Map<string, AssetInfo>;
-    getState(id: string): AssetState | undefined;
-    alarmActive: boolean;
-  };
-  engine?: Engine;
-  buildings?: BuildingBuild[];
-  enterBuilding(id: string): void;
-  enterFloor(idx: number): void;
-  showAssetDetail(id: string): void;
-  goCampus(): void;
-}
-
-declare global {
-  interface Window { __twin: TwinDebug }
-}
 
 async function ready(page: Page) {
   await page.goto('/');
@@ -77,7 +56,7 @@ test('进入3F后照明开关同步修改当前楼层的三维灯具', async ({ 
   const before = await page.evaluate(() => {
     const floor = window.__twin.buildings?.find(b => b.cfg.id === 'A')?.floors[2];
     const light = floor?.instPicks.find(p => p.resolve(0) === 'A-F3-L1');
-    const obj = light?.mesh as typeof light.mesh & { instanceColor?: { array: ArrayLike<number> } };
+    const obj = light?.mesh as { instanceColor?: { array: ArrayLike<number> } } | undefined;
     return obj?.instanceColor ? Array.from(obj.instanceColor.array).slice(0, 3) : null;
   });
   expect(before).not.toBeNull();
@@ -86,7 +65,7 @@ test('进入3F后照明开关同步修改当前楼层的三维灯具', async ({ 
   const after = await page.evaluate(() => {
     const floor = window.__twin.buildings?.find(b => b.cfg.id === 'A')?.floors[2];
     const light = floor?.instPicks.find(p => p.resolve(0) === 'A-F3-L1');
-    const obj = light?.mesh as typeof light.mesh & { instanceColor?: { array: ArrayLike<number> } };
+    const obj = light?.mesh as { instanceColor?: { array: ArrayLike<number> } } | undefined;
     return {
       on: window.__twin.store.getState('A-F3-L1')?.on,
       color: obj?.instanceColor ? Array.from(obj.instanceColor.array).slice(0, 3) : null,

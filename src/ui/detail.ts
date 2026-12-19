@@ -63,6 +63,7 @@ interface DetailRefs {
   close: HTMLButtonElement;
   id: HTMLElement;
   location: HTMLElement;
+  focus: HTMLButtonElement;
   status: HTMLElement;
   statusIcon: HTMLElement;
   statusText: HTMLElement;
@@ -98,6 +99,7 @@ interface DetailView {
   actionButtons: HTMLButtonElement[];
   buttons: DetailButton[];
   onClose: () => void;
+  onFocus?: () => void;
   disabled: boolean;
   actionNote: string;
   feedback: string;
@@ -135,7 +137,7 @@ function createRefs(el: HTMLElement): DetailRefs {
     </div>
     <div class="d-context">
       <p class="d-id"><span>设备编号</span><code></code></p>
-      <p class="d-location">${icon('pin')}<span></span></p>
+      <div class="d-location">${icon('pin')}<span class="d-location-text"></span><button type="button" class="d-focus" aria-label="聚焦到该设备" title="聚焦镜头到该设备" hidden>${icon('focus')}<span>聚焦</span></button></div>
       <div class="d-status-line">
         <p class="d-status" aria-live="polite"><span class="d-status-icon" aria-hidden="true"></span><span class="d-status-text"></span></p>
         <span class="d-source" title="设备状态来源"></span>
@@ -158,7 +160,8 @@ function createRefs(el: HTMLElement): DetailRefs {
   const get = <T extends HTMLElement = HTMLElement>(selector: string): T => el.querySelector<T>(selector)!;
   return {
     typeIcon: get('.d-type-icon'), type: get('.d-type'), name: get('.d-heading h2'), close: get('.d-close'),
-    id: get('.d-id code'), location: get('.d-location span'), status: get('.d-status'), statusIcon: get('.d-status-icon'),
+    id: get('.d-id code'), location: get('.d-location-text'), focus: get<HTMLButtonElement>('.d-focus'),
+    status: get('.d-status'), statusIcon: get('.d-status-icon'),
     statusText: get('.d-status-text'), source: get('.d-source'), health: get('.d-health'), updated: get('.d-updated'), scroll: get('.d-scroll'),
     stateNote: get('.d-state-note'), stateSection: get('[aria-label="设备状态"]'), stateRows: get('[aria-label="设备状态"] dl'),
     metricSection: get('[aria-label="运行参数"]'), metricRows: get('[aria-label="运行参数"] dl'), meta: get('.d-meta-details'),
@@ -233,6 +236,10 @@ function installEvents(el: HTMLElement): void {
       view.busy.clear();
       syncActions(view);
       view.onClose();
+      return;
+    }
+    if (button === view.refs.focus) {
+      view.onFocus?.();
       return;
     }
     const index = Number(button.dataset.act);
@@ -312,7 +319,8 @@ export function renderDetail(
   buttons: DetailButton[],
   onClose: () => void,
   sourceLabel = '数据源',
-  health?: DetailHealth
+  health?: DetailHealth,
+  onFocus?: () => void
 ): void {
   let view = views.get(el);
   const previous = view;
@@ -329,7 +337,7 @@ export function renderDetail(
     }
     view = {
       id: info.id, refs: createRefs(el), stateRows: new Map(), metricRows: new Map(), metaRows: new Map(), actionButtons: [],
-      buttons, onClose, disabled: false, actionNote: '', feedback: el.dataset.detailFeedback ?? '',
+      buttons, onClose, onFocus, disabled: false, actionNote: '', feedback: el.dataset.detailFeedback ?? '',
       feedbackKind: el.dataset.detailFeedbackKind === 'error' ? 'error' : 'status', busy: new Set(), commandToken: 0, closed: false
     };
     views.set(el, view);
@@ -340,8 +348,10 @@ export function renderDetail(
   const current = view!;
   current.buttons = buttons;
   current.onClose = onClose;
+  current.onFocus = onFocus;
   current.closed = false;
   const { refs } = current;
+  refs.focus.hidden = !onFocus;
   const pendingScroll = readPosition(el.dataset.restoreScrollTop);
   const scrollTop = initial ? readPosition(el.dataset.scrollTop) ?? 0 : pendingScroll ?? refs.scroll.scrollTop;
   if (current.type !== info.type) {

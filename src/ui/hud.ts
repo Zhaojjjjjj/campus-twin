@@ -6,6 +6,30 @@ import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
 import { FLOOR_PROGRAMS, createInteriorPlan } from '../world/interior-plan';
 import { animateEntry, animateListInsert, capturePositions, createSelectionIndicator, installWarmTooltips, setRollingText } from './motion';
 
+export type HudLogTarget =
+  | { kind: 'asset'; id: string }
+  | { kind: 'room'; buildingId: string; floorIdx: number; roomId: string };
+
+export interface HudRoomOption {
+  id: string;
+  title: string;
+}
+
+export interface HudRoomDevice {
+  id: string;
+  name: string;
+  typeLabel: string;
+  status: 'unknown' | 'online' | 'offline' | 'warning' | 'alarm';
+  selected?: boolean;
+}
+
+export interface HudRoomPanelInfo {
+  id: string;
+  title: string;
+  kindLabel: string;
+  devices: HudRoomDevice[];
+}
+
 export interface HudCallbacks {
   onBuilding(id: string): void;
   onFloor(idx: number): void;
@@ -19,6 +43,11 @@ export interface HudCallbacks {
   onReset?(): void;
   /** Camera-distance multiplier: below 1 zooms in, above 1 zooms out. */
   onZoom?(factor: number): void;
+  onSearch?(): void;
+  onStatClick?(label: string): void;
+  onLogTarget?(target: HudLogTarget): void;
+  onSelectAsset?(id: string): void;
+  onNavOpen?(): void;
 }
 
 export interface HudBldItem {
@@ -30,12 +59,12 @@ export interface HudBldItem {
 
 export interface Hud {
   setBuildings(items: HudBldItem[]): void;
-  setContext(mode: 'campus' | 'building' | 'floor', buildingId?: string, floorIdx?: number): void;
+  setContext(mode: 'campus' | 'building' | 'floor', buildingId?: string, floorIdx?: number, rooms?: readonly HudRoomOption[]): void;
   showDetail(el: HTMLElement): void;
   hideDetail(): void;
   tooltip(html: string | null, x?: number, y?: number): void;
   alarm(on: boolean): void;
-  pushLog(text: string): void;
+  pushLog(text: string, target?: HudLogTarget): void;
   setClock(text: string): void;
   setSource(label: string, health?: SourceHealth): void;
   setFps(n: number): void;
@@ -44,10 +73,16 @@ export interface Hud {
   setView(view: 'perspective' | 'top'): void;
   setExploded(on: boolean): void;
   setRoom(id: string): void;
+  setRoomInfo(info: HudRoomPanelInfo | null): void;
+  closeNav(): void;
 }
 
 type Mode = 'campus' | 'building' | 'floor';
-interface MapLabel { button: HTMLButtonElement; projectedVisible: boolean }
+interface MapLabel { button: HTMLButtonElement; projectedVisible: boolean; lastX: number; lastY: number }
+
+const ROOM_DEVICE_STATUS: Record<HudRoomDevice['status'], string> = {
+  online: '在线', offline: '离线', warning: '告警', alarm: '报警', unknown: '待同步'
+};
 
 const KIND_LABEL: Record<BuildingKind, string> = {
   office: '研发办公', datacenter: '数据机房', lab: '综合办公', hall: '会议空间'
@@ -71,6 +106,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       <p class="topbar-context">建筑沙盘 <span aria-hidden="true">/</span> 空间工作台</p>
       <div class="top-actions">
         <span class="source" title="当前数据源"><span class="source-icon">${icon('data')}</span><span id="src-label">模拟数据</span></span>
+        <button type="button" id="btn-search" class="btn search-trigger" aria-label="检索房间与设备" title="检索房间与设备 ( / 或 ⌘K )" hidden>${icon('search')}<span class="search-trigger-label">检索</span></button>
         <button type="button" id="btn-alarm" class="btn drill-button" aria-pressed="false">${icon('shield')}<span id="alarm-button-label">消防演练</span></button>
       </div>
     </header>
@@ -82,6 +118,14 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       <section class="building-section" aria-labelledby="building-section-title">
         <h3 class="section-title" id="building-section-title">园区建筑</h3>
         <div id="bld-list" class="building-list" aria-busy="true"><p class="empty-state" role="status">正在读取楼栋…</p></div>
+      </section>
+      <section class="room-section" id="room-panel" aria-labelledby="room-panel-title" hidden>
+        <div class="room-panel-head">
+          <h3 class="section-title" id="room-panel-title">当前房间</h3>
+          <button type="button" id="btn-room-panel-exit" class="room-panel-exit" aria-label="退出房间近景，返回楼层总览">整层</button>
+        </div>
+        <p class="room-panel-meta" id="room-panel-meta"></p>
+        <div id="room-device-list" class="room-device-list" role="list"></div>
       </section>
       <section class="asset-section" aria-labelledby="asset-section-title">
         <h3 class="section-title" id="asset-section-title">资产总览</h3>
@@ -103,7 +147,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         <h1 id="scene-title">${escapeHtml(CAMPUS.name)}</h1>
         <p class="scene-subtitle" id="scene-subtitle"></p>
         <div class="banner" id="alarm-banner" role="status" hidden>${icon('warning')}<div><strong>消防演练进行中</strong><p id="alarm-description">本地模拟：疏散指示与报警按钮进入报警态，电梯返回 1F。可手动结束演练。</p></div></div>
-        <label class="room-view" id="room-view" for="room-select" hidden><span>室内近景</span><select id="room-select" aria-label="房间近景"><option value="">楼层总览</option></select></label>
+        <div class="room-view" id="room-view" hidden><label for="room-select">室内近景</label><select id="room-select" aria-label="房间近景"><option value="">楼层总览</option></select><button type="button" id="btn-room-exit" class="room-exit-btn" aria-label="退出房间近景，返回楼层总览" title="返回楼层总览 (Esc)" hidden>整层</button></div>
       </section>
       <div class="view-tools" role="toolbar" aria-label="视角工具">
         <div class="view-switch">
@@ -152,7 +196,69 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const enterInteriorButton = $<HTMLButtonElement>('btn-enter-interior');
   const roomView = $('room-view');
   const roomSelect = $<HTMLSelectElement>('room-select');
+  const roomExitButton = $<HTMLButtonElement>('btn-room-exit');
+  const roomPanel = $('room-panel');
+  const roomPanelTitle = $('room-panel-title');
+  const roomPanelMeta = $('room-panel-meta');
+  const roomDeviceList = $('room-device-list');
+  const roomPanelExitButton = $<HTMLButtonElement>('btn-room-panel-exit');
+  const searchButton = $<HTMLButtonElement>('btn-search');
+  const assetStatsEl = $('asset-stats');
   roomSelect.addEventListener('change', () => cb.onRoom?.(roomSelect.value));
+  roomExitButton.addEventListener('click', () => cb.onRoom?.(''));
+  roomPanelExitButton.addEventListener('click', () => {
+    setNavOpen(false);
+    cb.onRoom?.('');
+  });
+  roomDeviceList.addEventListener('click', (event) => {
+    const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.room-device-item') : null;
+    const id = btn?.dataset.assetId;
+    if (!id) return;
+    setNavOpen(false);
+    cb.onSelectAsset?.(id);
+  });
+  searchButton.hidden = !cb.onSearch;
+  searchButton.addEventListener('click', () => {
+    setNavOpen(false);
+    cb.onSearch?.();
+  });
+  const logTargets = new WeakMap<HTMLElement, HudLogTarget>();
+  const activateStatRow = (row: HTMLElement | null): void => {
+    if (!row || !cb.onStatClick) return;
+    const label = row.dataset.label;
+    if (!label) return;
+    setNavOpen(false);
+    cb.onStatClick(label);
+  };
+  assetStatsEl.addEventListener('click', (event) => {
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('.stat.is-interactive') : null;
+    activateStatRow(row);
+  });
+  assetStatsEl.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('.stat.is-interactive') : null;
+    if (!row) return;
+    event.preventDefault();
+    activateStatRow(row);
+  });
+  const activateLogRow = (row: HTMLElement | null): void => {
+    if (!row || !cb.onLogTarget) return;
+    const target = logTargets.get(row);
+    if (!target) return;
+    setNavOpen(false);
+    cb.onLogTarget(target);
+  };
+  ticker.addEventListener('click', (event) => {
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('.log-row.is-clickable') : null;
+    activateLogRow(row);
+  });
+  ticker.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('.log-row.is-clickable') : null;
+    if (!row) return;
+    event.preventDefault();
+    activateLogRow(row);
+  });
   const alarmButton = $<HTMLButtonElement>('btn-alarm');
   const perspectiveButton = $<HTMLButtonElement>('btn-view-perspective');
   const topButton = $<HTMLButtonElement>('btn-view-top');
@@ -172,6 +278,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   let curMode: Mode = 'campus';
   let curBld: string | undefined;
   let curFloor: number | undefined;
+  let curRooms: readonly HudRoomOption[] | undefined;
   let explodeOn = false;
   let bldItems: HudBldItem[] = [];
   let statsSnapshot: string | undefined;
@@ -212,8 +319,9 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     backdrop.hidden = !navOpen;
     navOpenButton.setAttribute('aria-expanded', String(navOpen));
     root.classList.toggle('nav-open', navOpen);
+    if (navOpen && !wasOpen) cb.onNavOpen?.();
     // Only the temporary navigation backdrop covers the canvas.
-    for (const el of root.querySelectorAll<HTMLElement>('.scene-top, .map-labels, .detail, .floor-dock, .scene-time')) el.inert = navOpen;
+    for (const el of root.querySelectorAll<HTMLElement>('.scene-top, .map-labels, .detail, .floor-dock, .scene-time, #search-panel, #search-backdrop')) el.inert = navOpen;
     if (navOpen && !wasOpen) navCloseButton.focus({ preventScroll: true });
     if (!navOpen && wasOpen && restoreFocus) {
       const target = returnFocus?.isConnected && !returnFocus.closest('[hidden]') ? returnFocus : navOpenButton;
@@ -338,7 +446,9 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     if (roomSelect.dataset.floor !== roomKey) {
       roomSelect.dataset.floor = roomKey;
       roomSelect.replaceChildren(new Option('楼层总览', ''));
-      if (cfg && curFloor !== undefined) {
+      if (curRooms) {
+        for (const room of curRooms) roomSelect.add(new Option(room.title, room.id));
+      } else if (cfg && curFloor !== undefined) {
         for (const room of createInteriorPlan(cfg, curFloor).rooms) roomSelect.add(new Option(room.title, room.id));
       }
     }
@@ -401,7 +511,54 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   };
 
   const hud: Hud = {
-    setRoom(id) { roomSelect.value = id; },
+    setRoom(id) {
+      roomSelect.value = id;
+      roomExitButton.hidden = !id;
+    },
+    setRoomInfo(info) {
+      if (!info) {
+        roomPanel.hidden = true;
+        roomDeviceList.replaceChildren();
+        return;
+      }
+      roomPanel.hidden = false;
+      roomPanelTitle.textContent = info.title;
+      roomPanelMeta.textContent = `${info.kindLabel} · ${info.devices.length} 台设备`;
+      const fragment = document.createDocumentFragment();
+      if (!info.devices.length) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-state';
+        empty.textContent = '该房间暂无登记设备';
+        fragment.append(empty);
+      } else {
+        for (const device of info.devices) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'room-device-item';
+          btn.dataset.assetId = device.id;
+          btn.setAttribute('role', 'listitem');
+          if (device.selected) {
+            btn.classList.add('active');
+            btn.setAttribute('aria-current', 'true');
+          }
+          const copy = document.createElement('span');
+          copy.className = 'room-device-copy';
+          const nameEl = document.createElement('strong');
+          nameEl.textContent = device.name;
+          const typeEl = document.createElement('span');
+          typeEl.className = 'room-device-type';
+          typeEl.textContent = `${device.typeLabel} · ${device.id}`;
+          copy.append(nameEl, typeEl);
+          const badge = document.createElement('span');
+          badge.className = `room-device-status st-${device.status}`;
+          badge.textContent = ROOM_DEVICE_STATUS[device.status];
+          btn.append(copy, badge);
+          fragment.append(btn);
+        }
+      }
+      roomDeviceList.replaceChildren(fragment);
+    },
+    closeNav() { setNavOpen(false); },
     setBuildings(items) {
       bldItems = items.map((item) => ({ ...item }));
       bldList.replaceChildren();
@@ -443,14 +600,15 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         label.innerHTML = `<span class="map-primary"><b class="map-code">${escapeHtml(b.id)}</b><span>${escapeHtml(shortName(b.name))}</span></span><span class="map-meta">${escapeHtml(b.floors)} 层</span><span class="target-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></span>`;
         label.addEventListener('click', () => cb.onBuilding(b.id));
         labelContainer.appendChild(label);
-        mapLabels.set(b.id, { button: label, projectedVisible: false });
+        mapLabels.set(b.id, { button: label, projectedVisible: false, lastX: NaN, lastY: NaN });
       });
       renderContext();
     },
-    setContext(mode, buildingId, floorIdx) {
+    setContext(mode, buildingId, floorIdx, rooms) {
       curMode = mode;
       curBld = mode === 'campus' ? undefined : buildingId;
       curFloor = mode === 'floor' ? floorIdx : undefined;
+      curRooms = mode === 'floor' ? rooms : undefined;
       renderContext();
     },
     showDetail(el) {
@@ -489,11 +647,18 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       banner.querySelector('strong')!.textContent = sourceIsMock ? '消防演练进行中' : '远端报警上报';
       syncSceneBounds();
     },
-    pushLog(text) {
+    pushLog(text, target) {
       const before = capturePositions(ticker);
       ticker.querySelector('.empty-state')?.remove();
       const row = document.createElement('div');
       row.className = 'log-row';
+      if (target && cb.onLogTarget) {
+        logTargets.set(row, target);
+        row.classList.add('is-clickable');
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
+        row.title = '点击定位到对应设备或房间';
+      }
       const now = new Date();
       const time = document.createElement('time');
       time.dateTime = now.toISOString();
@@ -528,7 +693,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       const snapshot = JSON.stringify(items);
       if (snapshot === statsSnapshot) return;
       statsSnapshot = snapshot;
-      const stats = $('asset-stats');
+      const stats = assetStatsEl;
       const existing = new Map([...stats.querySelectorAll<HTMLElement>('.stat')].map(row => [row.dataset.label, row]));
       const rows: HTMLElement[] = [];
       const updates: [HTMLElement, string][] = [];
@@ -540,10 +705,16 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         stats.replaceChildren(empty);
         return;
       }
+      const interactive = Boolean(cb.onStatClick);
       for (const item of items) {
         const row = existing.get(item.label) ?? document.createElement('div');
-        row.className = 'stat';
+        row.className = interactive ? 'stat is-interactive' : 'stat';
         row.dataset.label = item.label;
+        if (interactive) {
+          row.tabIndex = 0;
+          row.setAttribute('role', 'button');
+          row.title = /⚠|告警|报警/.test(item.value) ? `点击定位首个异常${item.label}` : `点击检索${item.label}`;
+        }
         const label = row.querySelector('dt') ?? document.createElement('dt');
         const value = row.querySelector('dd') ?? document.createElement('dd');
         label.textContent = item.label;
@@ -558,12 +729,20 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     positionBuildingLabel(id, x, y, visible) {
       const label = mapLabels.get(id);
       if (!label) return;
-      label.projectedVisible = visible && Number.isFinite(x) && Number.isFinite(y);
-      if (label.projectedVisible) {
-        label.button.style.left = `${x.toFixed(1)}px`;
-        label.button.style.top = `${y.toFixed(1)}px`;
+      const nextVisible = visible && Number.isFinite(x) && Number.isFinite(y);
+      label.projectedVisible = nextVisible;
+      const hidden = curMode === 'floor' || !nextVisible;
+      if (label.button.hidden !== hidden) label.button.hidden = hidden;
+      if (nextVisible) {
+        const qx = Math.round(x * 2) / 2;
+        const qy = Math.round(y * 2) / 2;
+        if (qx !== label.lastX || qy !== label.lastY) {
+          label.lastX = qx;
+          label.lastY = qy;
+          label.button.style.setProperty('--lx', `${qx}px`);
+          label.button.style.setProperty('--ly', `${qy}px`);
+        }
       }
-      label.button.hidden = curMode === 'floor' || !label.projectedVisible;
     },
     setView(view) {
       syncView(view);

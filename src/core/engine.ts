@@ -16,6 +16,7 @@ export interface Engine {
   flyTo(pos: THREE.Vector3, look: THREE.Vector3, dur?: number): void;
   cancelFly(): void;
   onTick(cb: (dt: number, t: number) => void): () => void;
+  dispose(): void;
 }
 
 const DAY = new THREE.Color(0xeeeee5);
@@ -155,9 +156,30 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       const tick = (dt: number, t: number) => cb(dt, t);
       ticks.add(tick);
       return () => { ticks.delete(tick); };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      stopLoop();
+      engine.cancelFly();
+      ticks.clear();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('resize', resize);
+      controls.removeEventListener('start', onControlStart);
+      observer.disconnect();
+      controls.dispose();
+      ground.geometry.dispose();
+      groundMat.dispose();
+      if (scene.environment) {
+        scene.environment.dispose();
+        scene.environment = null;
+      }
+      sun.shadow.map?.dispose();
+      renderer.dispose();
     }
   };
-  controls.addEventListener('start', () => engine.cancelFly());
+  const onControlStart = () => engine.cancelFly();
+  controls.addEventListener('start', onControlStart);
 
   // CSS 决定真实画布区域，侧栏和移动布局不再影响相机比例。
   const resize = () => {
@@ -174,7 +196,10 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
   engine.setTimeOfDay(10);
 
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => {
+  let disposed = false;
+  let paused = document.hidden;
+  const renderFrame = () => {
+    if (disposed) return;
     const dt = Math.min(clock.getDelta(), 0.1);
     const time = clock.elapsedTime;
     tickTweens(dt);
@@ -183,6 +208,26 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
     controls.update();
     focusShadows();
     renderer.render(scene, camera);
-  });
+  };
+  const startLoop = () => {
+    if (disposed) return;
+    clock.getDelta();
+    renderer.setAnimationLoop(renderFrame);
+  };
+  const stopLoop = () => {
+    renderer.setAnimationLoop(null);
+  };
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.hidden) {
+      paused = true;
+      stopLoop();
+    } else if (paused) {
+      paused = false;
+      startLoop();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  if (!paused) startLoop();
   return engine;
 }

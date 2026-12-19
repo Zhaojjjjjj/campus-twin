@@ -7,6 +7,20 @@ import { makeLabel } from './labels';
 import { furnishingMaterial, interiorFinish, type InteriorFinish } from './interior-materials';
 
 export interface InteriorDoor { id: string; title: string; roomId?: string; x: number; z: number; ry: number; width: number }
+
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+const TOILET_CYL = new THREE.CylinderGeometry(0.22, 0.17, 0.34, 16);
+const SINK_TORUS = new THREE.TorusGeometry(0.16, 0.035, 6, 20).rotateX(Math.PI / 2);
+const RAIL_CYL = new THREE.CylinderGeometry(1, 1, 1, 10);
+const TRIM_MAT = new THREE.MeshStandardMaterial({ color: 0x51605b, roughness: .4, metalness: .55 });
+const GLASS_MAT = new THREE.MeshPhysicalMaterial({ color: 0xa8bfb5, transparent: true, opacity: 0.23, roughness: 0.12, metalness: 0, envMapIntensity: 1.1, depthWrite: false, side: THREE.DoubleSide });
+const ACCENT_MATS = new Map<number, THREE.MeshStandardMaterial>();
+function accentMaterial(color: number): THREE.MeshStandardMaterial {
+  let mat = ACCENT_MATS.get(color);
+  if (!mat) { mat = new THREE.MeshStandardMaterial({ color, roughness: 0.7 }); ACCENT_MATS.set(color, mat); }
+  return mat;
+}
+
 export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   const group = new THREE.Group(); group.name = 'floor-architecture';
   const fixed = new GeoMerger(), walls = new GeoMerger(), cutWalls = new GeoMerger();
@@ -15,12 +29,12 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   const palette = plan.palette;
   const materials: Record<string, THREE.Material> = {
     wall: furnishingMaterial('plaster', palette.wall),
-    stone: MAT.slabSide, trim: new THREE.MeshStandardMaterial({ color: 0x51605b, roughness: .4, metalness: .55 }), timber: furnishingMaterial('oak', palette.timber),
-    accent: new THREE.MeshStandardMaterial({ color: palette.accent, roughness: 0.7 }),
+    stone: MAT.slabSide, trim: TRIM_MAT, timber: furnishingMaterial('oak', palette.timber),
+    accent: accentMaterial(palette.accent),
     white: MAT.white, metal: MAT.metal, plant: MAT.plant,
-    glass: new THREE.MeshPhysicalMaterial({ color: 0xa8bfb5, transparent: true, opacity: 0.23, roughness: 0.12, metalness: 0, envMapIntensity: 1.1, depthWrite: false, side: THREE.DoubleSide })
+    glass: GLASS_MAT
   };
-  const cube = new THREE.BoxGeometry(1, 1, 1);
+  const cube = UNIT_BOX;
   const block = (merger: GeoMerger, key: string, x: number, y: number, z: number, w: number, h: number, d: number, preserveHeight = false) => {
     merger.add(cube, m4(x, y, z, 0, w, h, d), key);
     if (merger !== walls) return;
@@ -99,12 +113,11 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
         r.door.side === 'east' || r.door.side === 'north');
     }
     block(fixed, 'metal', r.door.x, top + 0.023, r.door.z, ['north','south'].includes(r.door.side) ? r.door.width + 0.12 : 0.18, 0.025, ['north','south'].includes(r.door.side) ? 0.18 : r.door.width + 0.12);
-    const label = makeLabel(r.title, { height: 0.72, fontPx: 36, bold: false, bg: 'rgba(249,248,240,0.94)' });
+    const label = makeLabel(r.title, { height: 0.72, fontPx: 36, bold: false, bg: 'rgba(249,248,240,0.94)', depthTest: false });
     label.name = `room-label-${r.id}`;
     const dx = r.door.side === 'east' ? -1 : r.door.side === 'west' ? 1 : 0;
     const dz = r.door.side === 'south' ? -1 : r.door.side === 'north' ? 1 : 0;
     label.position.set(r.door.x + dx * 0.65, top + 1.6, r.door.z + dz * 0.75);
-    label.material.depthTest = false;
     group.add(label);
   });
 
@@ -123,12 +136,12 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
     block(walls, 'wall', x + 0.75, top + 0.95, wc0 + 0.92, 0.055, 1.9, 1.7);
     block(walls, 'timber', x, top + 0.88, wc0 + 1.8, 1.4, 1.76, 0.035);
     block(fixed, 'white', x, top + 0.42, wc0 + 0.38, 0.43, 0.8, 0.18);
-    fixed.add(new THREE.CylinderGeometry(0.22,0.17,0.34,16),m4(x,top+0.25,wc0+0.78,0,1,1,1.32),'white');
+    fixed.add(TOILET_CYL,m4(x,top+0.25,wc0+0.78,0,1,1,1.32),'white');
     block(fixed, 'metal', x, top + 0.83, wc0 + 0.38, 0.07, 0.025, 0.045);
   }
   block(fixed,'timber',coreX+3.3,top+0.55,wc1-0.38,3.5,0.9,0.42);
   block(fixed,'white',coreX+3.3,top+1.02,wc1-0.38,3.65,0.08,0.54);
-  for (const x of [coreX+2.3,coreX+4.2]) { fixed.add(new THREE.TorusGeometry(0.16,0.035,6,20).rotateX(Math.PI/2),m4(x,top+1.07,wc1-0.37),'metal'); block(fixed,'metal',x,top+1.21,wc1-0.55,0.035,0.26,0.035); }
+  for (const x of [coreX+2.3,coreX+4.2]) { fixed.add(SINK_TORUS,m4(x,top+1.07,wc1-0.37),'metal'); block(fixed,'metal',x,top+1.21,wc1-0.55,0.035,0.26,0.035); }
   const steps = Math.ceil((b.floorH - top) / 0.34), run = Math.min(steps * 0.28, stair1 - stair0 - 1.05), start = stair0 + 0.25, rise = (b.floorH - top) / (steps * 2);
   for (let i=0;i<steps;i++) {
     block(fixed,'stone',coreX+1.55,top+(i+1)*rise/2,start+(i+0.5)*run/steps,2.35,(i+1)*rise,run/steps+0.012);
@@ -142,18 +155,18 @@ export function buildInteriorArchitecture(b: BuildingCfg, plan: InteriorPlan) {
   const rail = (x: number, y0: number, z0: number, y1: number, z1: number) => {
     const a = new THREE.Vector3(x,y0,z0), c = new THREE.Vector3(x,y1,z1), direction = c.clone().sub(a);
     const matrix = new THREE.Matrix4().compose(a.add(c).multiplyScalar(.5),new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),direction.clone().normalize()),new THREE.Vector3(.027,direction.length(),.027));
-    fixed.add(new THREE.CylinderGeometry(1,1,1,10),matrix,'metal');
+    fixed.add(RAIL_CYL,matrix,'metal');
   };
   rail(coreX+.32,top+rise+.94,start+.5*run/steps,top+steps*rise+.94,start+(steps-.5)*run/steps);
   rail(coreX+5.48,top+(steps+1)*rise+.94,start+(steps-.5)*run/steps,top+steps*2*rise+.94,start+.5*run/steps);
-  const shaftDoors: { setOpening(k: number): void; pickId: string }[] = [], shaftStops: {x:number;z:number}[] = [];
+  const shaftDoors: { setOpening(k: number): void; pickId: string; group: THREE.Group }[] = [], shaftStops: {x:number;z:number}[] = [];
   for (const [i,z] of [b.d*0.16,b.d*0.16+2.7].entries()) {
     const x0=coreX+3.2,x1=coreX+6.2;
     wall(x0,z-1.35,x1,z-1.35);wall(x0,z+1.35,x1,z+1.35);wall(x1,z-1.35,x1,z+1.35);
     wall(x0,z-1.35,x0,z-0.64);wall(x0,z+0.64,x0,z+1.35);
     const door=makeShaftDoor(1.1,2.2);door.group.position.set(x0+0.1,top,z);door.group.rotation.y=-Math.PI/2;
     const pickId=`${b.id}-EL${i+1}`;door.group.userData.pick={kind:'asset',id:pickId};group.add(door.group);
-    shaftDoors.push({setOpening:door.setOpening,pickId});shaftStops.push({x:x0+1.5,z});
+    shaftDoors.push({setOpening:door.setOpening,pickId,group:door.group});shaftStops.push({x:x0+1.5,z});
     block(fixed,'accent',x0-0.02,top+2.36,z,0.04,0.15,0.62);
   }
   for (const mesh of fixed.build(k=>materials[k]??MAT.white)) { mesh.name=mesh.name==='trim'?'floor-edge-trim':`interior-fixed-${mesh.name}`;mesh.castShadow=true;mesh.receiveShadow=true;group.add(mesh); }

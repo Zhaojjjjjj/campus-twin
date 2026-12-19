@@ -19,7 +19,14 @@ for (const exit of ['floor', 'building', 'campus', 'other-building'] as const) {
     });
     expect((await hidden()).every(value => !value)).toBe(true);
     if (exit === 'floor') await page.evaluate(() => window.__twin.enterFloor(3));
-    else if (exit === 'building') await page.keyboard.press('Escape');
+    else if (exit === 'building') {
+      await page.keyboard.press('Escape');
+      expect(await page.evaluate(() => window.__twin.context.mode)).toBe('floor');
+      expect(await page.evaluate(() => window.__twin.context.roomId)).toBe('');
+      expect((await hidden()).every(Boolean)).toBe(true);
+      await page.keyboard.press('Escape');
+      expect(await page.evaluate(() => window.__twin.context.mode)).toBe('building');
+    }
     else if (exit === 'campus') await page.evaluate(() => window.__twin.goCampus());
     else await page.evaluate(() => window.__twin.enterBuilding('B'));
     expect((await hidden()).every(Boolean)).toBe(true);
@@ -36,7 +43,7 @@ test('家具阴影使用局部尺寸旋转，世界轴占地不被二次旋转',
       const w = localW * c + localD * s, d = localW * s + localD * c;
       const mesh = buildContactShadows([{ kind: 'bench', roomId: 'test', x: 0, z: 0, w, d, localW, localD, rotY }]);
       const matrix = new THREE.Matrix4(); mesh.getMatrixAt(0, matrix);
-      const box = new THREE.Box3().setFromBufferAttribute(mesh.geometry.attributes.position).applyMatrix4(matrix);
+      const box = new THREE.Box3().setFromBufferAttribute(mesh.geometry.attributes.position as any).applyMatrix4(matrix);
       return { w: box.max.x - box.min.x, d: box.max.z - box.min.z, expectedW: w * 1.08, expectedD: d * 1.08 };
     });
   });
@@ -66,7 +73,7 @@ test('非交互顶面和饰面不进行三角形射线求交', async ({ page }) 
     const ray = new THREE.Raycaster();
     let triangles = 0, hits = 0;
     const intersect = THREE.Ray.prototype.intersectTriangle;
-    THREE.Ray.prototype.intersectTriangle = function (...args) { triangles++; return intersect.apply(this, args); };
+    THREE.Ray.prototype.intersectTriangle = function (...args: any[]) { triangles++; return intersect.apply(this, args as Parameters<typeof intersect>); };
     try {
       for (const room of floor.group.userData.interiorPlan.rooms) {
         ray.ray.origin.set((room.x0 + room.x1) / 2, 30, (room.z0 + room.z1) / 2).applyMatrix4(services.matrixWorld);
@@ -260,9 +267,14 @@ test('房间聚焦后退出恢复标签，再展开仍按展开规则隐藏房�
   expect(focused.every(value => value === false)).toBe(true);
 
   await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => window.__twin.context.mode)).toBe('floor');
+  expect(await page.evaluate(() => window.__twin.context.roomId)).toBe('');
   const afterLeave = await roomLabelsFor(1);
   expect(afterLeave.length).toBeGreaterThan(0);
   expect(afterLeave.every(Boolean)).toBe(true);
+
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => window.__twin.context.mode)).toBe('building');
 
   await page.keyboard.press('e');
   await expect.poll(() => page.evaluate(() =>

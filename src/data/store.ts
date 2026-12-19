@@ -15,7 +15,10 @@ type ElevCb = (tel: ElevatorTelemetry) => void;
 type LogCb = (text: string) => void;
 type FreshnessCb = (id: string, freshness: AssetFreshness) => void;
 
-class TwinStore {
+const isWarningStatus = (status: AssetState['status'] | undefined): boolean =>
+  status === 'warning' || status === 'alarm';
+
+export class TwinStore {
   readonly assets = new Map<string, AssetInfo>();
   readonly states = new Map<string, AssetState>();
   readonly elevatorTel = new Map<string, ElevatorTelemetry>();
@@ -36,6 +39,12 @@ class TwinStore {
   private healthSubs = new Set<(health: SourceHealth) => void>();
   private freshnessSubs = new Set<FreshnessCb>();
   private commandSubs = new Set<(id: string) => void>();
+  private statsSubs = new Set<() => void>();
+  private typeTotals = new Map<string, number>();
+  private warningIdsByType = new Map<string, Set<string>>();
+  private byBuilding = new Map<string, Set<string>>();
+  private byFloor = new Map<string, Set<string>>();
+  private byRoom = new Map<string, Set<string>>();
   private pendingCommands = new Map<string, { cancel(): void }>();
   private freshness = new Map<string, AssetFreshness>();
   private readonly sensorReadings = new Map<string, SensorReadings>();
@@ -122,9 +131,69 @@ class TwinStore {
   }
 
   register(info: AssetInfo, initial?: AssetState): void {
+    const previous = this.assets.get(info.id);
+    if (previous) this.removeFromIndexes(previous);
     this.assets.set(info.id, info);
+    this.addToIndexes(info);
     // Registration is not evidence that a device is online or has sent telemetry.
+    const existingState = this.states.get(info.id);
+    if (existingState && isWarningStatus(existingState.status)) {
+      this.setWarningIndex(info.type, info.id, true);
+    }
+    this.notifyStats();
     if (initial) this.setState(info.id, initial);
+  }
+
+  private floorKey(buildingId: string, floorIdx: number): string {
+    return `${buildingId}:${floorIdx}`;
+  }
+
+  private addToSetMap(map: Map<string, Set<string>>, key: string, id: string): void {
+    let set = map.get(key);
+    if (!set) { set = new Set(); map.set(key, set); }
+    set.add(id);
+  }
+
+  private removeFromSetMap(map: Map<string, Set<string>>, key: string, id: string): void {
+    const set = map.get(key);
+    if (!set) return;
+    set.delete(id);
+    if (!set.size) map.delete(key);
+  }
+
+  private addToIndexes(info: AssetInfo): void {
+    this.typeTotals.set(info.type, (this.typeTotals.get(info.type) ?? 0) + 1);
+    this.addToSetMap(this.byBuilding, info.buildingId, info.id);
+    this.addToSetMap(this.byFloor, this.floorKey(info.buildingId, info.floorIdx), info.id);
+    if (info.roomId) this.addToSetMap(this.byRoom, info.roomId, info.id);
+  }
+
+  private removeFromIndexes(info: AssetInfo): void {
+    const nextTotal = (this.typeTotals.get(info.type) ?? 0) - 1;
+    if (nextTotal > 0) this.typeTotals.set(info.type, nextTotal);
+    else this.typeTotals.delete(info.type);
+    this.setWarningIndex(info.type, info.id, false);
+    this.removeFromSetMap(this.byBuilding, info.buildingId, info.id);
+    this.removeFromSetMap(this.byFloor, this.floorKey(info.buildingId, info.floorIdx), info.id);
+    if (info.roomId) this.removeFromSetMap(this.byRoom, info.roomId, info.id);
+  }
+
+  private setWarningIndex(type: string, id: string, warning: boolean): boolean {
+    if (warning) {
+      let set = this.warningIdsByType.get(type);
+      if (!set) { set = new Set(); this.warningIdsByType.set(type, set); }
+      if (set.has(id)) return false;
+      set.add(id);
+      return true;
+    }
+    const set = this.warningIdsByType.get(type);
+    if (!set || !set.delete(id)) return false;
+    if (!set.size) this.warningIdsByType.delete(type);
+    return true;
+  }
+
+  private notifyStats(): void {
+    this.statsSubs.forEach(cb => cb());
   }
 
   getState(id: string): AssetState | undefined { return this.states.get(id); }
@@ -156,6 +225,7 @@ class TwinStore {
     }
     const next: AssetState = { ...(previousState ?? { status: 'unknown' }), ...patch };
     this.states.set(id, next);
+    const warningChanged = this.setWarningIndex(info.type, id, isWarningStatus(next.status));
     const previous = this.freshness.get(id);
     const meta: AssetFreshness = {
       synced: true, stale: false, receivedAtMs: now,
@@ -167,6 +237,7 @@ class TwinStore {
     this.listeners.get(id)?.forEach(cb => cb(next));
     this.anySubs.forEach(cb => cb(id, next));
     this.freshnessSubs.forEach(cb => cb(id, { ...meta }));
+    if (warningChanged) this.notifyStats();
     return true;
   }
 
@@ -212,7 +283,9 @@ class TwinStore {
     for (const timer of this.staleTimers.values()) clearTimeout(timer);
     this.staleTimers.clear();
     const previous = [...this.states.keys()];
+    const hadWarnings = this.warningIdsByType.size > 0;
     this.states.clear();
+    this.warningIdsByType.clear();
     this.sensorReadings.clear();
     this.elevatorTel.clear();
     for (const [id, meta] of this.freshness) {
@@ -226,6 +299,7 @@ class TwinStore {
       this.anySubs.forEach(cb => cb(id, unknown));
     }
     this.freshness.forEach((meta, id) => this.freshnessSubs.forEach(cb => cb(id, { ...meta })));
+    if (hadWarnings) this.notifyStats();
   }
 
   getFreshness(id: string): AssetFreshness {
@@ -289,15 +363,61 @@ class TwinStore {
   onHealth(cb: (health: SourceHealth) => void): () => void { this.healthSubs.add(cb); return () => { this.healthSubs.delete(cb); }; }
   onFreshness(cb: FreshnessCb): () => void { this.freshnessSubs.add(cb); return () => { this.freshnessSubs.delete(cb); }; }
   onCommand(cb: (id: string) => void): () => void { this.commandSubs.add(cb); return () => { this.commandSubs.delete(cb); }; }
+  onStatsChange(cb: () => void): () => void { this.statsSubs.add(cb); return () => { this.statsSubs.delete(cb); }; }
+
+  private assetsFromSet(ids: Set<string> | undefined): AssetInfo[] {
+    if (!ids?.size) return [];
+    const out: AssetInfo[] = [];
+    for (const id of ids) {
+      const info = this.assets.get(id);
+      if (info) out.push(info);
+    }
+    return out;
+  }
+
+  getAssetsByBuilding(buildingId: string): AssetInfo[] {
+    return this.assetsFromSet(this.byBuilding.get(buildingId));
+  }
+
+  getAssetsByFloor(buildingId: string, floorIdx: number): AssetInfo[] {
+    return this.assetsFromSet(this.byFloor.get(this.floorKey(buildingId, floorIdx)));
+  }
+
+  getAssetsByRoom(roomId: string): AssetInfo[] {
+    return this.assetsFromSet(this.byRoom.get(roomId));
+  }
+
+  getWarningAssets(types?: readonly string[]): AssetInfo[] {
+    const out: AssetInfo[] = [];
+    const typeKeys = types ?? [...this.warningIdsByType.keys()];
+    for (const type of typeKeys) {
+      const set = this.warningIdsByType.get(type);
+      if (!set) continue;
+      for (const id of [...set]) {
+        const st = this.states.get(id);
+        if (!isWarningStatus(st?.status)) {
+          set.delete(id);
+          continue;
+        }
+        const info = this.assets.get(id);
+        if (info) out.push(info);
+      }
+      if (!set.size) this.warningIdsByType.delete(type);
+    }
+    return out;
+  }
 
   countByType(type: string): { total: number; warning: number } {
-    let total = 0, warning = 0;
-    for (const [id, info] of this.assets) {
-      if (info.type !== type) continue;
-      total++;
+    const total = this.typeTotals.get(type) ?? 0;
+    const set = this.warningIdsByType.get(type);
+    if (!set?.size) return { total, warning: 0 };
+    let warning = 0;
+    for (const id of [...set]) {
       const st = this.states.get(id);
-      if (st && (st.status === 'warning' || st.status === 'alarm')) warning++;
+      if (isWarningStatus(st?.status)) warning++;
+      else set.delete(id);
     }
+    if (!set.size) this.warningIdsByType.delete(type);
     return { total, warning };
   }
 }

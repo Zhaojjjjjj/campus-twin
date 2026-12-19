@@ -840,3 +840,147 @@ test('缺地址源明确degraded，不静默退mock且命令返回配置失败',
   expect(result!.drill.status).toBe('failed');
   expect(result!.state).toBeNull();
 });
+
+test('WS指数退避重连与可选心跳/重同步正常生效且可完全停止', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const d = (window as any).__data;
+    d.register('light');
+    Math.random = () => 0.5; // jitter = 1.0，使退避时间确定
+    d.source = new d.WsTwinSource('ws://fixture', {
+      reconnectBaseMs: 1000,
+      reconnectMaxMs: 4000,
+      heartbeatMs: 2000,
+      heartbeatTimeoutMs: 1000,
+      resyncOnReconnect: true
+    });
+    d.store.bindSource(d.source);
+    d.source.start();
+    d.sockets[0].open();
+  });
+  // 首次建连不发送 resync；2s 后发送 ping，超时 1s 无 pong 后断开并触发首次 1s 退避重连
+  expect(await page.evaluate(() => (window as any).__data.sockets[0].sent)).toEqual([]);
+  await page.clock.runFor(2000);
+  expect(await page.evaluate(() => (window as any).__data.sockets[0].sent)).toEqual([JSON.stringify({ kind: 'ping' })]);
+  await page.clock.runFor(1000);
+  expect(await page.evaluate(() => (window as any).__data.store.sourceHealth.status)).toBe('degraded');
+  await page.clock.runFor(999);
+  expect(await page.evaluate(() => (window as any).__data.sockets.length)).toBe(1);
+  await page.clock.runFor(1);
+  expect(await page.evaluate(() => (window as any).__data.sockets.length)).toBe(2);
+
+  // 第 2 次连接未建立即关闭，退避翻倍至 2000ms
+  await page.evaluate(() => (window as any).__data.sockets[1].close());
+  await page.clock.runFor(1999);
+  expect(await page.evaluate(() => (window as any).__data.sockets.length)).toBe(2);
+  await page.clock.runFor(1);
+  expect(await page.evaluate(() => (window as any).__data.sockets.length)).toBe(3);
+
+  // 第 3 次重连成功后发送 resync，收到 pong 取消心跳超时，stop 后无后续定时器
+  await page.evaluate(() => {
+    const d = (window as any).__data;
+    d.sockets[2].open();
+  });
+  expect(await page.evaluate(() => (window as any).__data.sockets[2].sent)).toEqual([JSON.stringify({ kind: 'resync' })]);
+  await page.clock.runFor(2000);
+  await page.evaluate(() => (window as any).__data.sockets[2].message({ kind: 'pong' }));
+  await page.clock.runFor(1500);
+  expect(await page.evaluate(() => (window as any).__data.store.sourceHealth.status)).toBe('connected');
+  await page.evaluate(() => (window as any).__data.source.stop());
+  await page.clock.runFor(10000);
+  expect(await page.evaluate(() => (window as any).__data.sockets.length)).toBe(3);
+});
+
+test('REST支持自定义headers、单项容错隔离以及未变更资产diff去重', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const d = (window as any).__data;
+    d.register('light'); d.register('door');
+    d.seenHeaders = [];
+    d.stateEvents = 0;
+    d.payload = {
+      states: {
+        light: { status: 'online', on: true, ts: 10 },
+        bad: { status: 'invalid-status' }
+      }
+    };
+    window.fetch = (async (_url: string, init?: RequestInit) => {
+      d.seenHeaders.push(init?.headers ?? null);
+      return new Response(JSON.stringify(d.payload), { status: 200 });
+    }) as any;
+    d.source = new d.RestTwinSource('/fixture', 1000, 10000, {
+      headers: () => ({ Authorization: 'Bearer test-token' })
+    });
+    d.store.bindSource(d.source);
+    d.source.onEvent((event: any) => { if (event.kind === 'state') d.stateEvents++; });
+    d.source.start();
+  });
+  // 第 1 轮：bad 项隔离并标记 degraded，但同批有效 light 仍被交付，且携带 Authorization 头
+  await expect.poll(() => page.evaluate(() => (window as any).__data.store.getState('light')?.on)).toBe(true);
+  const first = await page.evaluate(() => ({
+    health: (window as any).__data.store.sourceHealth.status,
+    headers: (window as any).__data.seenHeaders[0],
+    events: (window as any).__data.stateEvents
+  }));
+  expect(first.health).toBe('degraded');
+  expect(first.headers).toEqual({ Authorization: 'Bearer test-token' });
+  expect(first.events).toBe(1);
+
+  // 第 2 轮：移除坏项但 light 补丁未变 -> 跳过重复 state 扇出，健康恢复 connected
+  await page.evaluate(() => {
+    const d = (window as any).__data;
+    d.payload = { states: { light: { status: 'online', on: true, ts: 10 } } };
+  });
+  await page.clock.runFor(1000);
+  await expect.poll(() => page.evaluate(() => (window as any).__data.store.sourceHealth.status)).toBe('connected');
+  expect(await page.evaluate(() => (window as any).__data.stateEvents)).toBe(1);
+
+  // 命令请求同时保留 Content-Type 与自定义 Authorization 头
+  await page.evaluate(async () => {
+    const d = (window as any).__data;
+    d.cmdReceipt = await d.source.command({ type: 'light.toggle', id: 'light' });
+    d.source.stop();
+  });
+  const cmd = await page.evaluate(() => ({
+    receipt: (window as any).__data.cmdReceipt,
+    headers: (window as any).__data.seenHeaders.at(-1)
+  }));
+  expect(cmd.receipt).toEqual({ status: 'http-ok' });
+  expect(cmd.headers).toEqual({ Authorization: 'Bearer test-token', 'Content-Type': 'application/json' });
+});
+
+test('Mock电梯支持运行中排队呼叫与同层开门', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const d = (window as any).__data;
+    d.register('elevator');
+    d.source = new d.MockTwinSource();
+    d.store.bindSource(d.source);
+    d.tels = [];
+    d.store.onElevator((tel: any) => d.tels.push({ floor: tel.floor, status: tel.status, targetFloor: tel.targetFloor, door: tel.door }));
+    d.source.start();
+    // 1F 空闲时同层呼叫 -> 直接开门
+    d.sameFloor = d.source.command({ type: 'elevator.call', id: 'elevator', floor: 1 });
+    // 开门中依次排队召唤 2F 和 3F（重复 2F 应去重）
+    d.source.command({ type: 'elevator.call', id: 'elevator', floor: 2 });
+    d.source.command({ type: 'elevator.call', id: 'elevator', floor: 2 });
+    d.source.command({ type: 'elevator.call', id: 'elevator', floor: 3 });
+  });
+  expect(await page.evaluate(() => (window as any).__data.sameFloor)).toEqual({ status: 'simulated' });
+  // 推进模拟周期直到走完 1F 开门 -> 2F 停靠 -> 3F 到达
+  await page.clock.runFor(22000);
+  const summary = await page.evaluate(() => {
+    const d = (window as any).__data;
+    d.source.stop();
+    const targets = d.tels.map((t: any) => `${t.status}:${t.targetFloor}:${t.floor}`);
+    return {
+      openedAt1: d.tels.some((t: any) => t.floor === 1 && t.status === 'doors' && t.door > 0),
+      arrived2: d.tels.some((t: any) => t.floor === 2 && t.status === 'doors'),
+      arrived3: d.tels.some((t: any) => t.floor === 3 && (t.status === 'doors' || t.status === 'idle')),
+      targets
+    };
+  });
+  expect(summary.openedAt1).toBe(true);
+  expect(summary.arrived2).toBe(true);
+  expect(summary.arrived3).toBe(true);
+});

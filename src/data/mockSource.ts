@@ -34,11 +34,13 @@ interface ElevSim {
   floorH: number;
   floors: number;
   loadPct: number;
+  queue: number[];
 }
 
 const SPEED = 2.6; // m/s
 const DOOR_TIME = 1.6;
 const HOLD_TIME = 2.2;
+const MAX_ELEVATOR_QUEUE = 4;
 
 export class MockTwinSource implements TwinSource {
   readonly label = '模拟数据';
@@ -148,10 +150,26 @@ export class MockTwinSource implements TwinSource {
         const sim = this.elevators.find((e) => e.id === c.id);
         if (!sim) return { status: 'failed', reason: '模拟电梯尚未初始化' };
         const ty = sim.baseY + (c.floor - 1) * sim.floorH;
-        if (sim.status === 'idle' && Math.abs(ty - sim.y) > 0.05) {
+        const atTarget = Math.abs(ty - sim.y) <= 0.05;
+        if (atTarget) {
+          if (sim.status === 'idle') {
+            sim.targetY = ty;
+            sim.status = 'doors';
+            sim.phase = 0;
+            this.log(`${sim.id} 已停靠 ${c.floor}F，正在开门`);
+          } else if (sim.status === 'doors') {
+            sim.phase = Math.min(sim.phase, DOOR_TIME);
+            this.log(`${sim.id} 在 ${c.floor}F 延长开门`);
+          }
+          break;
+        }
+        if (sim.status === 'idle') {
           sim.targetY = ty;
           sim.status = 'moving';
           this.log(`${sim.id} 收到召唤 → ${c.floor}F`);
+        } else if (Math.abs(ty - sim.targetY) > 0.05 && !sim.queue.includes(c.floor) && sim.queue.length < MAX_ELEVATOR_QUEUE) {
+          sim.queue.push(c.floor);
+          this.log(`${sim.id} 已加入队列 → ${c.floor}F`);
         }
         break;
       }
@@ -193,6 +211,7 @@ export class MockTwinSource implements TwinSource {
       }
       // 电梯立即返回 1 层
       for (const sim of this.elevators) {
+        sim.queue.length = 0;
         sim.targetY = sim.baseY;
         if (Math.abs(sim.y - sim.baseY) > 0.05) sim.status = 'moving';
       }
@@ -260,8 +279,9 @@ export class MockTwinSource implements TwinSource {
       baseY,
       floorH,
       floors,
-      loadPct: 0
-    } as ElevSim & { idx: number };
+      loadPct: 0,
+      queue: []
+    };
   }
 
   private emitElevator(e: ElevSim): void {
@@ -362,8 +382,20 @@ export class MockTwinSource implements TwinSource {
           e.door = Math.max(0, 1 - (e.phase - half - HOLD_TIME) / (half * 0.8));
         else {
           e.door = 0;
-          e.status = 'idle';
-          e.loadPct = 0;
+          const nextFloor = e.queue.shift();
+          if (nextFloor !== undefined) {
+            const nextY = e.baseY + (nextFloor - 1) * e.floorH;
+            if (Math.abs(nextY - e.y) > 0.05) {
+              e.targetY = nextY;
+              e.status = 'moving';
+            } else {
+              e.status = 'idle';
+              e.loadPct = 0;
+            }
+          } else {
+            e.status = 'idle';
+            e.loadPct = 0;
+          }
         }
         this.emitElevator(e);
       } else if (!store.alarmActive && Math.random() < 0.06) {

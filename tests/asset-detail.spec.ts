@@ -16,7 +16,7 @@ async function clickLight(page: Page) {
     const floor = t.buildings!.find(b => b.cfg.id === 'A')!.floors[2];
     const pick = floor.instPicks.find(p => p.resolve(0) === 'A-F3-L1')!;
     const matrix = pick.mesh.matrix.clone();
-    const mesh = pick.mesh as typeof pick.mesh & { getMatrixAt(i: number, matrix: typeof matrix): void };
+    const mesh = pick.mesh as typeof pick.mesh & { getMatrixAt(i: number, matrix: any): void };
     mesh.getMatrixAt(0, matrix);
     const v = mesh.position.clone().setFromMatrixPosition(matrix).applyMatrix4(mesh.matrixWorld).project(t.engine!.camera);
     const r = t.engine!.renderer.domElement.getBoundingClientRect();

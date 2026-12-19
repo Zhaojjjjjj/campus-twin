@@ -104,6 +104,11 @@ export function validateTwinEvent(input: unknown, internalContext = false): Vali
   }
 }
 
+export interface PartialSnapshot {
+  events: Array<{ kind: 'state'; id: string; state: Partial<AssetState> }>;
+  errors: string[];
+}
+
 export function validateSnapshot(input: unknown): Validation<Array<{ kind: 'state'; id: string; state: Partial<AssetState> }>> {
   if (!isRecord(input) || !isRecord(input.states)) return fail('快照 states 必须是对象');
   const entries = Object.entries(input.states);
@@ -115,6 +120,24 @@ export function validateSnapshot(input: unknown): Validation<Array<{ kind: 'stat
     if (event.value.kind === 'state') events.push(event.value);
   }
   return good(events);
+}
+
+/** Strict top-level container check; isolates malformed individual asset entries without dropping valid siblings. */
+export function validateSnapshotPartial(input: unknown): Validation<PartialSnapshot> {
+  if (!isRecord(input) || !isRecord(input.states)) return fail('快照 states 必须是对象');
+  const entries = Object.entries(input.states);
+  if (entries.length > 20000) return fail('快照资产数量超过上限');
+  const events: Array<{ kind: 'state'; id: string; state: Partial<AssetState> }> = [];
+  const errors: string[] = [];
+  for (const [id, state] of entries) {
+    const event = validateTwinEvent({ kind: 'state', id, state });
+    if (!event.ok) {
+      errors.push(event.reason);
+      continue;
+    }
+    if (event.value.kind === 'state') events.push(event.value);
+  }
+  return good({ events, errors });
 }
 
 export function validateAssetPatch(info: AssetInfo, patch: Partial<AssetState>): Validation<Partial<AssetState>> {

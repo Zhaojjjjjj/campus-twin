@@ -14,20 +14,38 @@ export interface FacadeBuild {
 const material = (color: number, roughness = 0.75, metalness = 0.1) =>
   new THREE.MeshStandardMaterial({ color, roughness, metalness });
 
+const FACADE_UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+const FACADE_BOARD_GEO = new RoundedBoxGeometry(1.6, 1.6, 0.08, 2, 0.09);
+const FACADE_LETTER_GEO = new THREE.PlaneGeometry(1.3, 1.3);
+const FACADE_OUTLINE_MAT = new THREE.LineBasicMaterial({ color: 0x4a7359, transparent: true, opacity: 0.85 });
+const FACADE_MATS = {
+  stoneData: material(0xcdd4d0),
+  stoneDefault: material(0xe8e5d9),
+  pale: material(0xf0eee3, 0.84),
+  graphite: material(0x3f514f, 0.57, 0.35),
+  metal: material(0xb4c1b9, 0.44, 0.5),
+  bronze: material(0xaf8a66, 0.55, 0.4),
+  wood: material(0xbaa27a, 0.9),
+  greenery: material(0x789666, 0.95, 0),
+  roofMat: material(0xcbd0c2, 0.95, 0),
+  glassDark: new THREE.MeshPhysicalMaterial({
+    color: 0xa6beb4,
+    roughness: 0.24,
+    metalness: 0.28,
+    envMapIntensity: 1.15,
+    clearcoat: 0.7,
+    clearcoatRoughness: 0.16
+  })
+};
+
 export function buildFacade(cfg: BuildingCfg): FacadeBuild {
   const group = new THREE.Group();
   group.name = `facade-${cfg.id}`;
   group.userData.pick = { kind: 'building', id: cfg.id };
   const rng = new Rng(hashSeed(cfg.id, 'architecture'));
   const height = cfg.floors * cfg.floorH;
-  const stone = material(cfg.kind === 'datacenter' ? 0xcdd4d0 : 0xe8e5d9);
-  const pale = material(0xf0eee3, 0.84);
-  const graphite = material(0x3f514f, 0.57, 0.35);
-  const metal = material(0xb4c1b9, 0.44, 0.5);
-  const bronze = material(0xaf8a66, 0.55, 0.4);
-  const wood = material(0xbaa27a, 0.9);
-  const greenery = material(0x789666, 0.95, 0);
-  const roofMat = material(0xcbd0c2, 0.95, 0);
+  const stone = cfg.kind === 'datacenter' ? FACADE_MATS.stoneData : FACADE_MATS.stoneDefault;
+  const { pale, graphite, metal, bronze, wood, greenery, roofMat } = FACADE_MATS;
   const frameMat = cfg.kind === 'lab' ? bronze : cfg.kind === 'datacenter' ? metal : pale;
   const boxes = new Map<THREE.Material, THREE.Matrix4[]>();
   const dummy = new THREE.Object3D();
@@ -50,14 +68,7 @@ export function buildFacade(cfg: BuildingCfg): FacadeBuild {
   const entryH = Math.min(3.8, cfg.floorH - 0.35);
   const lobbyW = Math.min(entryW - 0.8, 6.4);
 
-  const glasses = [new THREE.MeshPhysicalMaterial({
-    color: 0xa6beb4,
-    roughness: 0.24,
-    metalness: 0.28,
-    envMapIntensity: 1.15,
-    clearcoat: 0.7,
-    clearcoatRoughness: 0.16
-  }), new THREE.MeshPhysicalMaterial({
+  const glasses = [FACADE_MATS.glassDark, new THREE.MeshPhysicalMaterial({
     color: 0xa6beb4,
     roughness: 0.24,
     metalness: 0.28,
@@ -335,7 +346,7 @@ export function buildFacade(cfg: BuildingCfg): FacadeBuild {
   }
 
   // 所有规则重复件以实例化绘制；每栋建筑仅增加少量 draw calls。
-  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const unitBox = FACADE_UNIT_BOX;
   let batchN = 0;
   for (const [mat, transforms] of boxes) {
     const mesh = new THREE.InstancedMesh(unitBox, mat, transforms.length);
@@ -363,7 +374,7 @@ export function buildFacade(cfg: BuildingCfg): FacadeBuild {
   });
 
   // 名称是可点击的屏幕空间标签，3D 仅保留入口字母标牌。
-  const board = new THREE.Mesh(new RoundedBoxGeometry(1.6, 1.6, 0.08, 2, 0.09), pale);
+  const board = new THREE.Mesh(FACADE_BOARD_GEO, pale);
   board.position.set(-entryW * 0.58, 1.8, cfg.d / 2 + 0.24);
   group.add(board);
   const letter = document.createElement('canvas');
@@ -378,7 +389,7 @@ export function buildFacade(cfg: BuildingCfg): FacadeBuild {
   ctx.fillText(cfg.id, 64, 68);
   const letterTexture = new THREE.CanvasTexture(letter);
   letterTexture.colorSpace = THREE.SRGBColorSpace;
-  const letterMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.3), new THREE.MeshBasicMaterial({ map: letterTexture, toneMapped: false }));
+  const letterMesh = new THREE.Mesh(FACADE_LETTER_GEO, new THREE.MeshBasicMaterial({ map: letterTexture, toneMapped: false }));
   letterMesh.position.copy(board.position).add(new THREE.Vector3(0, 0, 0.05));
   group.add(letterMesh);
 
@@ -387,7 +398,7 @@ export function buildFacade(cfg: BuildingCfg): FacadeBuild {
     new THREE.Vector3(cfg.w / 2 + 0.7, 0.25, -cfg.d / 2 - 0.7),
     new THREE.Vector3(cfg.w / 2 + 0.7, 0.25, cfg.d / 2 + 0.7),
     new THREE.Vector3(-cfg.w / 2 - 0.7, 0.25, cfg.d / 2 + 0.7)
-  ]), new THREE.LineBasicMaterial({ color: 0x4a7359, transparent: true, opacity: 0.85 }));
+  ]), FACADE_OUTLINE_MAT);
   outline.visible = false;
   group.add(outline);
 

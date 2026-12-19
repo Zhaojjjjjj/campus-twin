@@ -109,10 +109,21 @@ const m4 = (
 
 export { m4 };
 
-export const boxGeo = (w: number, h: number, d: number) =>
-  new THREE.BoxGeometry(w, h, d);
-export const cylGeo = (rt: number, rb: number, h: number, seg = 14) =>
-  new THREE.CylinderGeometry(rt, rb, h, seg);
+const boxGeoCache = new Map<string, THREE.BoxGeometry>();
+const cylGeoCache = new Map<string, THREE.CylinderGeometry>();
+
+export const boxGeo = (w: number, h: number, d: number): THREE.BoxGeometry => {
+  const key = `${w}:${h}:${d}`;
+  let geo = boxGeoCache.get(key);
+  if (!geo) { geo = new THREE.BoxGeometry(w, h, d); boxGeoCache.set(key, geo); }
+  return geo;
+};
+export const cylGeo = (rt: number, rb: number, h: number, seg = 14): THREE.CylinderGeometry => {
+  const key = `${rt}:${rb}:${h}:${seg}`;
+  let geo = cylGeoCache.get(key);
+  if (!geo) { geo = new THREE.CylinderGeometry(rt, rb, h, seg); cylGeoCache.set(key, geo); }
+  return geo;
+};
 
 // ---------- 设备工厂 ----------
 
