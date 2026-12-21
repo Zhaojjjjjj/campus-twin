@@ -1,21 +1,31 @@
-/** 楼栋装配：建筑外观、楼层剖面、展开视图与电梯遥测动画。 */
+/** 楼栋装配：建筑外观、20 层按需懒加载、展开视图、热力图层与电梯遥测动画。 */
 import * as THREE from 'three';
 import { buildFloor, type FloorBuild } from './floor';
+import { buildFloorManifest, type FloorManifest } from './manifest';
 import { buildFacade } from './facade';
 import { MAT, boxGeo } from './props';
 import { makeLabel } from './labels';
 import { store } from '../data/store';
 import { floorLabel, type AssetState, type ElevatorTelemetry } from '../data/types';
 import type { BuildingCfg } from '../config/campus';
+import type { HeatmapMode, HeatmapReader } from './heatmap';
 
 export type BuildingMode = 'campus' | 'building' | 'floor';
+export interface BuildingOptions {
+  onFloorMaterialized?: (floorIdx: number, floor: FloorBuild) => void;
+}
 export interface BuildingBuild {
   cfg: BuildingCfg;
   group: THREE.Group;
   floors: FloorBuild[];
+  manifests: FloorManifest[];
   elevatorIds: string[];
   pickMeshes: THREE.Mesh[];
+  readonly materializedFloorCount: number;
+  readonly isAnimating: boolean;
   applyState(id: string, s: AssetState): void;
+  setHeatmap(mode: HeatmapMode, reader: HeatmapReader): void;
+  getAssetWorldPosition(id: string): THREE.Vector3 | null;
   update(dt: number, t: number, env: { alarm: boolean; night: number }): void;
   setMode(mode: BuildingMode, activeFloor?: number): void;
   setExplodeTarget(k: number): void;
@@ -23,38 +33,20 @@ export interface BuildingBuild {
   dispose(): void;
 }
 
-export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
+export function buildBuilding(cfg: BuildingCfg, options?: BuildingOptions): BuildingBuild {
   const group = new THREE.Group();
   group.name = `building-${cfg.id}`;
   group.position.set(cfg.x, 0, cfg.z);
   const facade = buildFacade(cfg);
   group.add(facade.group);
+
+  const manifests: FloorManifest[] = [];
   const floors: FloorBuild[] = [];
   const floorLabels: THREE.Sprite[] = [];
   const elevatorIds: string[] = [];
-  for (let f = 0; f < cfg.floors; f++) {
-    const fb = buildFloor(cfg, f);
-    fb.group.name = `floor-${cfg.id}-${f + 1}`;
-    fb.group.position.y = f * cfg.floorH;
-    fb.group.visible = false;
-    fb.setActive(false);
-    floors.push(fb);
-    group.add(fb.group);
-    const label = makeLabel(floorLabel(f), { height: 1.4 });
-    label.position.set(cfg.w / 2 + 1.8, f * cfg.floorH + 1.2, 0);
-    label.visible = false;
-    floorLabels.push(label);
-    group.add(label);
-  }
-
   const shaftDoorsByCab = new Map<string, Map<number, { setOpening(k: number): void }>>();
-  floors.forEach((floor, i) => {
-    for (const door of floor.shaftDoors) {
-      let byFloor = shaftDoorsByCab.get(door.pickId);
-      if (!byFloor) { byFloor = new Map(); shaftDoorsByCab.set(door.pickId, byFloor); }
-      byFloor.set(i + 1, door);
-    }
-  });
+  const assetPositions = new Map<string, { floorIdx: number; x: number; y: number; z: number }>();
+  let materializedCount = 0;
 
   const cabs: {
     object: THREE.Group;
@@ -66,7 +58,127 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     left: THREE.Mesh;
     right: THREE.Mesh;
   }[] = [];
-  for (const [shaft, stop] of floors[0].shaftStops.entries()) {
+
+  for (let f = 0; f < cfg.floors; f++) {
+    const manifest = buildFloorManifest(cfg, f);
+    manifests.push(manifest);
+    for (const [id, pos] of manifest.assetPositions) {
+      assetPositions.set(id, { floorIdx: f, x: pos.x, y: pos.y, z: pos.z });
+    }
+
+    const wrapperGroup = new THREE.Group();
+    wrapperGroup.name = `floor-${cfg.id}-${f + 1}`;
+    wrapperGroup.position.y = f * cfg.floorH;
+    wrapperGroup.visible = false;
+    wrapperGroup.userData.interiorPlan = manifest.plan;
+    wrapperGroup.userData.program = manifest.plan.title;
+
+    const manifestAssets = manifest.assets.map(info => ({ info }));
+    let real: FloorBuild | null = null;
+    let pendingLabelsVisible = true;
+    let pendingHighlightRoom: string | null = null;
+    let pendingHeatmap: { mode: HeatmapMode; reader: HeatmapReader } | null = null;
+
+    const ensureMaterialized = (): FloorBuild => {
+      if (real) return real;
+      const built = buildFloor(cfg, f);
+      real = built;
+      materializedCount++;
+      wrapperGroup.add(built.interior);
+      Object.defineProperty(wrapperGroup.userData, 'furniturePlacements', {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: built.group.userData.furniturePlacements
+      });
+      for (const door of built.shaftDoors) {
+        let byFloor = shaftDoorsByCab.get(door.pickId);
+        if (!byFloor) { byFloor = new Map(); shaftDoorsByCab.set(door.pickId, byFloor); }
+        byFloor.set(f + 1, door);
+      }
+      // Sync current cab opening if an elevator is currently stopped on this floor.
+      for (const cab of cabs) {
+        if (cab.tel.floor === f + 1 && cab.opening > 0) {
+          shaftDoorsByCab.get(cab.id)?.get(f + 1)?.setOpening(cab.opening);
+        }
+      }
+      built.setActive(false);
+      // Replay latest states accumulated in store before this floor was built.
+      for (const asset of built.assets) {
+        const current = store.getState(asset.info.id);
+        if (current) built.applyState(asset.info.id, current);
+      }
+      if (!pendingLabelsVisible) built.setRoomLabelsVisible(false);
+      if (pendingHighlightRoom) built.setHighlightedRoom(pendingHighlightRoom);
+      if (pendingHeatmap) built.setHeatmap?.(pendingHeatmap.mode, pendingHeatmap.reader);
+      options?.onFloorMaterialized?.(f, built);
+      return built;
+    };
+
+    Object.defineProperty(wrapperGroup.userData, 'furniturePlacements', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return ensureMaterialized().group.userData.furniturePlacements;
+      }
+    });
+    const baseGetObjectByName = wrapperGroup.getObjectByName.bind(wrapperGroup);
+    wrapperGroup.getObjectByName = (name: string) => {
+      ensureMaterialized();
+      return baseGetObjectByName(name);
+    };
+    const baseTraverse = wrapperGroup.traverse.bind(wrapperGroup);
+    wrapperGroup.traverse = (callback: (object: THREE.Object3D) => unknown) => {
+      ensureMaterialized();
+      return baseTraverse(callback);
+    };
+
+    const lazyFloor: FloorBuild = {
+      group: wrapperGroup,
+      get interior() { return ensureMaterialized().interior; },
+      get assets() { return real ? real.assets : manifestAssets; },
+      get instPicks() { return ensureMaterialized().instPicks; },
+      get pickRoots() { return ensureMaterialized().pickRoots; },
+      get shaftDoors() { return ensureMaterialized().shaftDoors; },
+      shaftStops: manifest.shaftStops,
+      get materialized() { return real !== null; },
+      setActive(on, lighting) {
+        if (!on && !real) {
+          pendingHighlightRoom = null;
+          return;
+        }
+        ensureMaterialized().setActive(on, lighting);
+      },
+      applyState(id, state) {
+        if (real) real.applyState(id, state);
+      },
+      setRoomLabelsVisible(visible) {
+        pendingLabelsVisible = visible;
+        if (real) real.setRoomLabelsVisible(visible);
+      },
+      setHighlightedRoom(roomId) {
+        pendingHighlightRoom = roomId;
+        if (real) real.setHighlightedRoom(roomId);
+      },
+      setHeatmap(mode, reader) {
+        pendingHeatmap = mode === 'off' ? null : { mode, reader };
+        if (real) real.setHeatmap?.(mode, reader);
+      },
+      update(dt, time, env) {
+        if (real) real.update(dt, time, env);
+      }
+    };
+
+    floors.push(lazyFloor);
+    group.add(wrapperGroup);
+    const label = makeLabel(floorLabel(f), { height: 1.4 });
+    label.position.set(cfg.w / 2 + 1.8, f * cfg.floorH + 1.2, 0);
+    label.visible = false;
+    floorLabels.push(label);
+    group.add(label);
+  }
+
+  for (const [shaft, stop] of (manifests[0]?.shaftStops ?? []).entries()) {
     const id = `${cfg.id}-EL${shaft + 1}`;
     elevatorIds.push(id);
     store.register({
@@ -98,6 +210,7 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
       tel: { id, y: 0.3, floor: 1, door: 0, status: 'idle', targetFloor: 1, loadPct: 0 }
     });
   }
+
   const stopElevator = store.onElevator(tel => {
     const cab = cabs.find(c => c.id === tel.id);
     if (cab) cab.tel = tel;
@@ -130,6 +243,35 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
     const asset = store.assets.get(id);
     if (!asset || asset.type === 'elevator') return;
     floors[asset.floorIdx]?.applyState(id, state);
+  }
+
+  function setHeatmap(heatmapMode: HeatmapMode, reader: HeatmapReader) {
+    for (const floor of floors) floor.setHeatmap?.(heatmapMode, reader);
+  }
+
+  function getAssetWorldPosition(id: string): THREE.Vector3 | null {
+    const cab = cabs.find(c => c.id === id);
+    if (cab) {
+      return new THREE.Vector3(cfg.x + cab.object.position.x, cab.object.position.y + 1.1, cfg.z + cab.object.position.z);
+    }
+    const local = assetPositions.get(id);
+    if (!local) return null;
+    const floorY = local.floorIdx * (cfg.floorH + (mode === 'building' ? explode * gap : 0));
+    return new THREE.Vector3(cfg.x + local.x, floorY + local.y, cfg.z + local.z);
+  }
+
+  function checkAnimating(): boolean {
+    if (Math.abs(explode - explodeTarget) > 0.001) return true;
+    if (mode !== 'campus') {
+      for (const cab of cabs) {
+        const floorFraction = (cab.tel.y - 0.3) / cfg.floorH;
+        const desiredY = cab.tel.y + (mode === 'building' ? explode * gap * floorFraction : 0);
+        if (Math.abs(desiredY - cab.object.position.y) > 0.005 || Math.abs(cab.tel.door - cab.opening) > 0.005) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   function update(dt: number, t: number, env: { alarm: boolean; night: number }) {
@@ -166,7 +308,7 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
         (mode === 'floor' && Math.abs(floorFraction - activeFloor) < 0.65);
     }
     for (const floor of floors) {
-      if (floor.group.visible && floor.interior.visible) floor.update(dt, t, env);
+      if (floor.materialized && floor.group.visible && floor.interior.visible) floor.update(dt, t, env);
     }
   }
 
@@ -182,8 +324,10 @@ export function buildBuilding(cfg: BuildingCfg): BuildingBuild {
   }
 
   return {
-    cfg, group, floors, elevatorIds, pickMeshes: facade.pickMeshes,
-    applyState, update, setMode,
+    cfg, group, floors, manifests, elevatorIds, pickMeshes: facade.pickMeshes,
+    get materializedFloorCount() { return materializedCount; },
+    get isAnimating() { return checkAnimating(); },
+    applyState, setHeatmap, getAssetWorldPosition, update, setMode,
     setExplodeTarget(k) { explodeTarget = Math.max(0, Math.min(1, k)); },
     setHighlighted(on) { facade.setHighlighted(on); },
     dispose() {

@@ -4,7 +4,7 @@ export type IconName =
   | 'plus' | 'minus' | 'sun' | 'moon' | 'layers' | 'shield' | 'data' | 'pin'
   | 'check' | 'clock' | 'warning' | 'desk' | 'light' | 'extinguisher' | 'smoke'
   | 'hydrant' | 'alarm' | 'exit' | 'door' | 'elevator' | 'cctv' | 'sensor'
-  | 'search' | 'focus';
+  | 'search' | 'focus' | 'heatmap' | 'history' | 'spark' | 'play' | 'pause';
 
 const paths: Record<IconName, string> = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
@@ -37,7 +37,12 @@ const paths: Record<IconName, string> = {
   cctv: '<path d="m3 5 13 3-2 7-13-3 2-7ZM16 9l5-1-2 7-5-1M8 14v5h8M5 19h6"/>',
   sensor: '<path d="M9 5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0V5ZM12 7v10M18 6h3M18 10h2"/><circle cx="12" cy="18" r="1"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
-  focus: '<circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>'
+  focus: '<circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
+  heatmap: '<path d="M12 3a6 6 0 0 0-3 11.2V17a3 3 0 1 0 6 0v-2.8A6 6 0 0 0 12 3Z"/><path d="M12 11v6"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+  spark: '<path d="M12 3 14.2 9.8 21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3Z"/>',
+  play: '<path d="M8 5v14l11-7-11-7Z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>'
 };
 
 export function icon(name: IconName): string {

@@ -1,7 +1,7 @@
 /** Central asset state; business state, transport health and reception freshness are independent. */
 import type {
-  AssetInfo, AssetState, AssetFreshness, ElevatorTelemetry, SourceHealth,
-  TwinCommand, TwinSource, CommandReturn, CommandReceipt
+  AssetInfo, AssetState, AssetFreshness, CommandReceipt, CommandReturn, CommandTransaction, CommandTxState,
+  ElevatorTelemetry, SourceHealth, TwinCommand, TwinSource
 } from './types';
 import { SensorReadings } from './sensor-readings';
 import {
@@ -39,7 +39,13 @@ export class TwinStore {
   private healthSubs = new Set<(health: SourceHealth) => void>();
   private freshnessSubs = new Set<FreshnessCb>();
   private commandSubs = new Set<(id: string) => void>();
+  private txSubs = new Set<(tx: CommandTransaction) => void>();
   private statsSubs = new Set<() => void>();
+  private txSeq = 0;
+  private txHistory: CommandTransaction[] = [];
+  private txById = new Map<string, CommandTransaction>();
+  private latestTxByAsset = new Map<string, CommandTransaction>();
+  private awaitingAcks = new Map<string, { resolve(tx: CommandTransaction): void; timer: ReturnType<typeof setTimeout> }>();
   private typeTotals = new Map<string, number>();
   private warningIdsByType = new Map<string, Set<string>>();
   private byBuilding = new Map<string, Set<string>>();
@@ -89,18 +95,86 @@ export class TwinStore {
 
   isCommandPending(id: string): boolean { return this.pendingCommands.has(id); }
 
+  private recordTx(tx: CommandTransaction): void {
+    this.txById.set(tx.commandId, tx);
+    if (tx.assetId) this.latestTxByAsset.set(tx.assetId, tx);
+    this.txHistory.push(tx);
+    if (this.txHistory.length > 100) {
+      const evicted = this.txHistory.shift()!;
+      if (this.txById.get(evicted.commandId) === evicted) this.txById.delete(evicted.commandId);
+    }
+    this.txSubs.forEach(cb => cb({ ...tx }));
+  }
+
+  private transitionTx(commandId: string, state: CommandTxState, reason?: string, notifyCommandSub = false): CommandTransaction | undefined {
+    const tx = this.txById.get(commandId);
+    if (!tx) return undefined;
+    // Do not downgrade an already acknowledged/rejected terminal transaction back to 'sent'.
+    if (state === 'sent' && (tx.state === 'acked' || tx.state === 'rejected')) return tx;
+    tx.state = state;
+    tx.updatedAtMs = Date.now();
+    if (reason !== undefined) tx.reason = reason;
+    this.txSubs.forEach(cb => cb({ ...tx }));
+    if (notifyCommandSub && tx.assetId) this.commandSubs.forEach(cb => cb(tx.assetId!));
+    if (state === 'acked' || state === 'rejected' || state === 'timeout' || state === 'failed') {
+      const waiter = this.awaitingAcks.get(commandId);
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        this.awaitingAcks.delete(commandId);
+        waiter.resolve({ ...tx });
+      }
+    }
+    return tx;
+  }
+
+  getTransaction(commandId: string): CommandTransaction | undefined {
+    const tx = this.txById.get(commandId);
+    return tx ? { ...tx } : undefined;
+  }
+
+  getLatestTransaction(assetId: string): CommandTransaction | undefined {
+    const tx = this.latestTxByAsset.get(assetId);
+    return tx ? { ...tx } : undefined;
+  }
+
+  getRecentTransactions(limit = 20): CommandTransaction[] {
+    return this.txHistory.slice(-Math.max(1, limit)).map(tx => ({ ...tx }));
+  }
+
   command(c: TwinCommand): CommandReturn {
     const command = validateCommand(c, this.assets);
     if (!command.ok) return { status: 'failed', reason: command.reason };
     if (!this.src) return { status: 'failed', reason: '数据源未连接' };
     const id = 'id' in command.value ? command.value.id : undefined;
     if (id && this.isCommandPending(id)) return { status: 'failed', reason: '等待上一条命令响应，请勿重复发送' };
+    const commandId = command.value.commandId ?? `tx-${++this.txSeq}`;
+    const now = Date.now();
+    this.recordTx({
+      commandId,
+      assetId: id,
+      command: command.value,
+      state: 'pending',
+      createdAtMs: now,
+      updatedAtMs: now
+    });
+    const applyReceipt = (receipt: CommandReceipt | void) => {
+      if (!receipt) { this.transitionTx(commandId, 'sent'); return; }
+      if (receipt.status === 'simulated') this.transitionTx(commandId, 'acked');
+      else if (receipt.status === 'sent' || receipt.status === 'http-ok') this.transitionTx(commandId, 'sent');
+      else this.transitionTx(commandId, 'failed', receipt.reason);
+    };
     const generation = this.sourceGeneration;
     let result: CommandReturn;
     try { result = this.src.command(command.value); }
-    catch { return { status: 'failed', reason: '命令调用失败，结果未确认' }; }
+    catch {
+      this.transitionTx(commandId, 'failed', '命令调用失败，结果未确认');
+      return { status: 'failed', reason: '命令调用失败，结果未确认' };
+    }
     // Synchronous sources retain their immediate return and side effects.
-    if (!result || typeof (result as Promise<CommandReceipt>).then !== 'function') return result;
+    if (!result || typeof (result as Promise<CommandReceipt>).then !== 'function') {
+      applyReceipt(result as CommandReceipt | void);
+      return result;
+    }
     const pendingResult = result as Promise<CommandReceipt>;
     return new Promise<CommandReceipt>(resolve => {
       let settled = false;
@@ -111,7 +185,9 @@ export class TwinStore {
           this.pendingCommands.delete(id);
           this.commandSubs.forEach(cb => cb(id));
         }
-        resolve(generation === this.sourceGeneration ? receipt : { status: 'failed', reason: '数据源已切换，结果未确认' });
+        const finalReceipt = generation === this.sourceGeneration ? receipt : { status: 'failed' as const, reason: '数据源已切换，结果未确认' };
+        applyReceipt(finalReceipt);
+        resolve(finalReceipt);
       };
       const pending = { cancel: () => finish({ status: 'failed', reason: '数据源已切换，结果未确认' }) };
       if (id && generation === this.sourceGeneration) {
@@ -120,6 +196,41 @@ export class TwinStore {
       }
       void Promise.resolve(pendingResult).then(finish, () => finish({ status: 'failed', reason: '命令调用失败，结果未确认' }));
       if (generation !== this.sourceGeneration) pending.cancel();
+    });
+  }
+
+  /** Dispatch a command with an explicit transaction ID and wait for device/gateway ACK or timeout. */
+  async commandWithAck(c: TwinCommand, options: { timeoutMs?: number } = {}): Promise<CommandTransaction> {
+    const commandId = c.commandId ?? `cmd-${++this.txSeq}-${Date.now().toString(36)}`;
+    const timeoutMs = options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.min(options.timeoutMs, 2_147_483_647)
+      : 8000;
+    const withId = { ...c, commandId } as TwinCommand;
+    const ret = this.command(withId);
+    const receipt = ret && typeof (ret as Promise<CommandReceipt>).then === 'function' ? await ret : (ret as CommandReceipt | void);
+    const current = this.txById.get(commandId);
+    if (!current) {
+      const now = Date.now();
+      return {
+        commandId,
+        assetId: 'id' in c ? c.id : undefined,
+        command: withId,
+        state: 'failed',
+        createdAtMs: now,
+        updatedAtMs: now,
+        reason: receipt?.reason ?? '命令未受理'
+      };
+    }
+    if (current.state === 'acked' || current.state === 'rejected' || current.state === 'failed' || current.state === 'timeout') {
+      return { ...current };
+    }
+    return new Promise<CommandTransaction>(resolve => {
+      const timer = setTimeout(() => {
+        this.awaitingAcks.delete(commandId);
+        const timedOut = this.transitionTx(commandId, 'timeout', `等待设备执行回执超时（${timeoutMs}ms）`, true);
+        resolve(timedOut ? { ...timedOut } : { ...current, state: 'timeout', updatedAtMs: Date.now() });
+      }, timeoutMs);
+      this.awaitingAcks.set(commandId, { resolve, timer });
     });
   }
 
@@ -274,6 +385,15 @@ export class TwinStore {
         }
         break;
       }
+      case 'ack': {
+        const tx = this.transitionTx(e.commandId, e.ok ? 'acked' : 'rejected', e.reason, true);
+        const targetId = e.assetId ?? tx?.assetId;
+        const label = targetId ? `${targetId} ` : '';
+        this.logSubs.forEach(cb => cb(e.ok
+          ? `指令已确认执行：${label}(${e.commandId})`
+          : `指令被拒绝：${label}${e.reason ?? '执行失败'} (${e.commandId})`));
+        break;
+      }
       case 'log': this.logSubs.forEach(cb => cb(e.text)); break;
     }
     return true;
@@ -293,6 +413,12 @@ export class TwinStore {
         ...(meta.staleAfterMs !== undefined ? { staleAfterMs: meta.staleAfterMs } : {}) });
     }
     for (const pending of [...this.pendingCommands.values()]) pending.cancel();
+    for (const [commandId, waiter] of [...this.awaitingAcks.entries()]) {
+      clearTimeout(waiter.timer);
+      this.awaitingAcks.delete(commandId);
+      const tx = this.transitionTx(commandId, 'failed', '数据源已切换，回执已取消');
+      if (tx) waiter.resolve({ ...tx });
+    }
     for (const id of previous) {
       const unknown: AssetState = { status: 'unknown' };
       this.listeners.get(id)?.forEach(cb => cb(unknown));
@@ -363,6 +489,7 @@ export class TwinStore {
   onHealth(cb: (health: SourceHealth) => void): () => void { this.healthSubs.add(cb); return () => { this.healthSubs.delete(cb); }; }
   onFreshness(cb: FreshnessCb): () => void { this.freshnessSubs.add(cb); return () => { this.freshnessSubs.delete(cb); }; }
   onCommand(cb: (id: string) => void): () => void { this.commandSubs.add(cb); return () => { this.commandSubs.delete(cb); }; }
+  onTransaction(cb: (tx: CommandTransaction) => void): () => void { this.txSubs.add(cb); return () => { this.txSubs.delete(cb); }; }
   onStatsChange(cb: () => void): () => void { this.statsSubs.add(cb); return () => { this.statsSubs.delete(cb); }; }
 
   private assetsFromSet(ids: Set<string> | undefined): AssetInfo[] {

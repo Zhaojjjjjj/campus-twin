@@ -9,6 +9,16 @@ import { RECIPES } from './furniture/rooms';
 
 export type { FurniturePlacement, Workstation, RackPlacement } from './furniture/kit';
 
+const WORKSTATION_ROOM_KINDS = new Set<PlannedRoom['kind']>(['work', 'studio', 'noc']);
+
+/** Pure 2D reservation dry-run to compute workstation placements without creating any 3D geometry. */
+export function planRoomWorkstations(room: PlannedRoom): Workstation[] {
+  if (!WORKSTATION_ROOM_KINDS.has(room.kind)) return [];
+  const c = new RoomContext(room, true);
+  RECIPES[room.kind](c);
+  return c.workstations;
+}
+
 export function furnishRoom(room: PlannedRoom, palette: InteriorPalette): {
   group: THREE.Group; workstations: Workstation[]; racks: RackPlacement[]; placements: FurniturePlacement[];
 } {

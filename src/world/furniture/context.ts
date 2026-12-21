@@ -26,8 +26,11 @@ export class RoomContext {
   readonly bays: PlanRect[];
   readonly area: number;
 
-  constructor(room: PlannedRoom) {
+  readonly dryRun: boolean;
+
+  constructor(room: PlannedRoom, dryRun = false) {
     this.room = room;
+    this.dryRun = dryRun;
     const variant = Math.abs(Math.trunc(room.variant));
     const flip = variant % 2 === 1;
     const bounds: PlanRect = { x0: room.x0 + INSET, x1: room.x1 - INSET, z0: room.z0 + INSET, z1: room.z1 - INSET };
@@ -83,13 +86,13 @@ export class RoomContext {
       (blocking && this.occupied.some(other => overlaps(footprint, other, GAP)))) return false;
     this.placements.push({ kind, roomId: this.room.id, x, z, w: worldW, d: worldD, localW: w, localD: d, rotY, blocking });
     if (blocking) this.occupied.push(footprint);
-    this.batch.mark(kind);
+    if (!this.dryRun) this.batch.mark(kind);
     return true;
   }
 
   place(kind: string, x: number, z: number, w: number, d: number, draw: Draw, rotY = 0, blocking = true): boolean {
     if (!this.reserve(kind, x, z, w, d, rotY, blocking)) return false;
-    this.batch.at(x, 0.3, z, rotY, draw);
+    if (!this.dryRun) this.batch.at(x, 0.3, z, rotY, draw);
     return true;
   }
 

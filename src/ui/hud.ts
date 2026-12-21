@@ -4,7 +4,19 @@ import { floorLabel, type SourceHealth } from '../data/types';
 import { escapeHtml, tooltipContent } from './html';
 import { brandMark, buildingThumbnail, icon, type BuildingKind } from './icons';
 import { FLOOR_PROGRAMS, createInteriorPlan } from '../world/interior-plan';
+import { HEATMAP_LEGENDS, type HeatmapMode } from '../world/heatmap';
+import type { TimelineSnapshot } from '../data/timeline';
 import { animateEntry, animateListInsert, capturePositions, createSelectionIndicator, installWarmTooltips, setRollingText } from './motion';
+
+export interface HudAlarmBeacon {
+  id: string;
+  assetId: string;
+  label: string;
+  count: number;
+  severity: 'alarm' | 'warning';
+  x: number;
+  y: number;
+}
 
 export type HudLogTarget =
   | { kind: 'asset'; id: string }
@@ -44,6 +56,13 @@ export interface HudCallbacks {
   /** Camera-distance multiplier: below 1 zooms in, above 1 zooms out. */
   onZoom?(factor: number): void;
   onSearch?(): void;
+  onHeatmap?(mode: HeatmapMode): void;
+  onTimelineToggle?(): void;
+  onTimelineSeek?(index: number): void;
+  onTimelinePlay?(playing: boolean): void;
+  onTimelineLive?(): void;
+  onCopilot?(): void;
+  onAlarmBeacon?(assetId: string): void;
   onStatClick?(label: string): void;
   onLogTarget?(target: HudLogTarget): void;
   onSelectAsset?(id: string): void;
@@ -74,6 +93,10 @@ export interface Hud {
   setExploded(on: boolean): void;
   setRoom(id: string): void;
   setRoomInfo(info: HudRoomPanelInfo | null): void;
+  setHeatmap(mode: HeatmapMode): void;
+  setAlarmBeacons(beacons: readonly HudAlarmBeacon[]): void;
+  setTimeline(state: TimelineSnapshot): void;
+  setTimelineOpen(open: boolean): void;
   closeNav(): void;
 }
 
@@ -106,6 +129,9 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
       <p class="topbar-context">建筑沙盘 <span aria-hidden="true">/</span> 空间工作台</p>
       <div class="top-actions">
         <span class="source" title="当前数据源"><span class="source-icon">${icon('data')}</span><span id="src-label">模拟数据</span></span>
+        <button type="button" id="btn-heatmap" class="btn tool-trigger" aria-label="空间热力图层" aria-pressed="false" title="空间热力图层" hidden>${icon('heatmap')}<span class="trigger-label">热力</span></button>
+        <button type="button" id="btn-timeline" class="btn tool-trigger" aria-label="4D 时间轴回放" aria-pressed="false" title="4D 时间轴回放" hidden>${icon('history')}<span class="trigger-label">回放</span></button>
+        <button type="button" id="btn-copilot" class="btn tool-trigger" aria-label="空间指令助手" aria-pressed="false" title="空间指令助手 (Alt+I)" hidden>${icon('spark')}<span class="trigger-label">助手</span></button>
         <button type="button" id="btn-search" class="btn search-trigger" aria-label="检索房间与设备" title="检索房间与设备 ( / 或 ⌘K )" hidden>${icon('search')}<span class="search-trigger-label">检索</span></button>
         <button type="button" id="btn-alarm" class="btn drill-button" aria-pressed="false">${icon('shield')}<span id="alarm-button-label">消防演练</span></button>
       </div>
@@ -141,6 +167,16 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     </aside>
 
     <div class="map-labels" id="map-labels" role="group" aria-label="园区楼栋"></div>
+    <div class="alarm-beacons" id="alarm-beacons" role="group" aria-label="异常穿透信标"></div>
+    <section class="panel heatmap-panel" id="heatmap-panel" aria-label="空间热力图层" hidden>
+      <div class="heatmap-chips" role="group" aria-label="热力图模式">
+        <button type="button" class="heatmap-chip active" data-heatmap="off" aria-pressed="true">关闭</button>
+        <button type="button" class="heatmap-chip" data-heatmap="temperature" aria-pressed="false">温度</button>
+        <button type="button" class="heatmap-chip" data-heatmap="co2" aria-pressed="false">CO₂</button>
+        <button type="button" class="heatmap-chip" data-heatmap="alarm" aria-pressed="false">告警</button>
+      </div>
+      <div class="heatmap-legend" id="heatmap-legend" hidden></div>
+    </section>
     <div class="scene-top">
       <section class="scene-heading" aria-label="当前空间">
         <nav class="crumb" id="crumb" aria-label="空间路径"></nav>
@@ -165,6 +201,16 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     <section class="floor-dock" id="floor-dock" aria-label="楼层选择" hidden>
       <div class="floor-dock-head"><span class="floor-caption">${icon('layers')}<span id="floor-caption-text">选择楼层</span></span><div class="floor-dock-actions"><button type="button" id="btn-enter-interior" class="btn primary" aria-label="进入 1F 室内" hidden>进入室内</button><button type="button" id="btn-explode" class="btn explode-button" aria-pressed="false" hidden>${icon('layers')}<span>楼层展开</span></button></div></div>
       <div class="floor-buttons" id="floor-buttons"></div>
+    </section>
+    <section class="panel timeline-bar" id="timeline-bar" aria-label="4D 时间轴回放" hidden>
+      <button type="button" id="btn-timeline-play" class="icon-btn timeline-play" aria-label="播放回放" title="播放 / 暂停">${icon('play')}</button>
+      <div class="timeline-track-wrap">
+        <div class="timeline-markers" id="timeline-markers" aria-hidden="true"></div>
+        <input type="range" id="timeline-slider" class="timeline-slider" min="0" max="0" value="0" aria-label="时间轴进度" />
+      </div>
+      <span class="timeline-time" id="timeline-time">--:--:--</span>
+      <span class="timeline-badge" id="timeline-badge">实时</span>
+      <button type="button" id="btn-timeline-live" class="btn timeline-live" hidden>返回实时</button>
     </section>
     <div class="time-ctl scene-time" aria-label="场景时间设置">
       <div class="time-readout"><label for="time-slider">场景时间</label><output id="time-val" for="time-slider">10:00</output><span id="hud-clock" class="sr-only">10:00</span></div>
@@ -203,7 +249,83 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const roomDeviceList = $('room-device-list');
   const roomPanelExitButton = $<HTMLButtonElement>('btn-room-panel-exit');
   const searchButton = $<HTMLButtonElement>('btn-search');
+  const heatmapButton = $<HTMLButtonElement>('btn-heatmap');
+  const timelineButton = $<HTMLButtonElement>('btn-timeline');
+  const copilotButton = $<HTMLButtonElement>('btn-copilot');
+  const heatmapPanel = $('heatmap-panel');
+  const heatmapLegend = $('heatmap-legend');
+  const alarmBeaconsEl = $('alarm-beacons');
+  const timelineBar = $('timeline-bar');
+  const timelinePlayBtn = $<HTMLButtonElement>('btn-timeline-play');
+  const timelineSlider = $<HTMLInputElement>('timeline-slider');
+  const timelineMarkers = $('timeline-markers');
+  const timelineTime = $('timeline-time');
+  const timelineBadge = $('timeline-badge');
+  const timelineLiveBtn = $<HTMLButtonElement>('btn-timeline-live');
   const assetStatsEl = $('asset-stats');
+  let heatmapOpen = false;
+  let currentHeatmap: HeatmapMode = 'off';
+  let timelinePlaying = false;
+  let timelineOpen = false;
+
+  const syncHeatmapUi = () => {
+    const active = currentHeatmap !== 'off';
+    heatmapButton.classList.toggle('active', active || heatmapOpen);
+    heatmapButton.setAttribute('aria-pressed', String(active || heatmapOpen));
+    heatmapPanel.hidden = !heatmapOpen && !active;
+    heatmapPanel.querySelectorAll<HTMLButtonElement>('.heatmap-chip').forEach(btn => {
+      const match = btn.dataset.heatmap === currentHeatmap;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-pressed', String(match));
+    });
+    if (currentHeatmap === 'off') {
+      heatmapLegend.hidden = true;
+      heatmapLegend.replaceChildren();
+    } else {
+      const legend = HEATMAP_LEGENDS[currentHeatmap];
+      heatmapLegend.hidden = false;
+      heatmapLegend.innerHTML = `<div class="heatmap-legend-title"><strong>${escapeHtml(legend.title)}</strong><span>${escapeHtml(legend.note)}</span></div>` +
+        `<div class="heatmap-stops">${legend.stops.map(s => `<span class="heatmap-stop"><i style="background:${s.color}"></i>${escapeHtml(s.label)}</span>`).join('')}</div>`;
+    }
+  };
+  heatmapButton.hidden = !cb.onHeatmap;
+  heatmapButton.addEventListener('click', () => {
+    setNavOpen(false);
+    heatmapOpen = !heatmapOpen;
+    syncHeatmapUi();
+  });
+  heatmapPanel.addEventListener('click', event => {
+    const chip = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.heatmap-chip') : null;
+    const mode = chip?.dataset.heatmap as HeatmapMode | undefined;
+    if (!mode) return;
+    currentHeatmap = mode;
+    if (mode === 'off') heatmapOpen = false;
+    syncHeatmapUi();
+    cb.onHeatmap?.(mode);
+  });
+
+  timelineButton.hidden = !cb.onTimelineToggle;
+  timelineButton.addEventListener('click', () => {
+    setNavOpen(false);
+    cb.onTimelineToggle?.();
+  });
+  timelinePlayBtn.addEventListener('click', () => cb.onTimelinePlay?.(!timelinePlaying));
+  timelineSlider.addEventListener('input', () => cb.onTimelineSeek?.(Number(timelineSlider.value)));
+  timelineLiveBtn.addEventListener('click', () => cb.onTimelineLive?.());
+
+  copilotButton.hidden = !cb.onCopilot;
+  copilotButton.addEventListener('click', () => {
+    setNavOpen(false);
+    cb.onCopilot?.();
+  });
+
+  alarmBeaconsEl.addEventListener('click', event => {
+    const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.alarm-beacon') : null;
+    const assetId = btn?.dataset.assetId;
+    if (assetId) cb.onAlarmBeacon?.(assetId);
+  });
+  let beaconSignature = '';
+  const beaconNodes = new Map<string, HTMLButtonElement>();
   roomSelect.addEventListener('change', () => cb.onRoom?.(roomSelect.value));
   roomExitButton.addEventListener('click', () => cb.onRoom?.(''));
   roomPanelExitButton.addEventListener('click', () => {
@@ -749,6 +871,75 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     },
     setExploded(on) {
       syncExploded(on);
+    },
+    setHeatmap(mode) {
+      currentHeatmap = mode;
+      if (mode === 'off') heatmapOpen = false;
+      syncHeatmapUi();
+    },
+    setAlarmBeacons(beacons) {
+      const ids = new Set(beacons.map(b => b.id));
+      for (const [id, node] of beaconNodes) {
+        if (!ids.has(id)) { node.remove(); beaconNodes.delete(id); }
+      }
+      if (!beacons.length) {
+        beaconSignature = '';
+        return;
+      }
+      const sig = beacons.map(b => `${b.id}:${b.count}:${b.severity}:${Math.round(b.x)}:${Math.round(b.y)}`).join('|');
+      if (sig === beaconSignature) return;
+      beaconSignature = sig;
+      for (const b of beacons) {
+        let btn = beaconNodes.get(b.id);
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'alarm-beacon';
+          btn.innerHTML = `<span class="beacon-pulse" aria-hidden="true"></span><span class="beacon-core">${icon('warning')}</span><span class="beacon-text"></span>`;
+          alarmBeaconsEl.appendChild(btn);
+          beaconNodes.set(b.id, btn);
+        }
+        btn.dataset.assetId = b.assetId;
+        btn.classList.toggle('is-alarm', b.severity === 'alarm');
+        btn.classList.toggle('is-warning', b.severity === 'warning');
+        btn.title = `${b.label}（${b.count} 项异常）· 点击飞向定位`;
+        btn.setAttribute('aria-label', `${b.label} ${b.count} 项异常，点击定位`);
+        const textEl = btn.querySelector<HTMLElement>('.beacon-text')!;
+        const labelText = b.count > 1 ? `${b.label} · ${b.count}` : b.label;
+        if (textEl.textContent !== labelText) textEl.textContent = labelText;
+        btn.style.setProperty('--bx', `${Math.round(b.x * 2) / 2}px`);
+        btn.style.setProperty('--by', `${Math.round(b.y * 2) / 2}px`);
+      }
+    },
+    setTimelineOpen(open) {
+      timelineOpen = open;
+      timelineBar.hidden = !open;
+      timelineButton.classList.toggle('active', open);
+      timelineButton.setAttribute('aria-pressed', String(open));
+    },
+    setTimeline(state) {
+      timelinePlaying = state.playing;
+      const max = Math.max(0, state.count - 1);
+      if (timelineSlider.max !== String(max)) timelineSlider.max = String(max);
+      if (timelineSlider.value !== String(state.cursor)) timelineSlider.value = String(state.cursor);
+      timelinePlayBtn.innerHTML = icon(state.playing ? 'pause' : 'play');
+      timelinePlayBtn.setAttribute('aria-label', state.playing ? '暂停回放' : '播放回放');
+      const d = new Date(state.currentTsMs);
+      timelineTime.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+      timelineBadge.textContent = state.replaying ? '回放' : '实时';
+      timelineBadge.classList.toggle('is-replay', state.replaying);
+      timelineLiveBtn.hidden = !state.replaying;
+      if (timelineOpen) {
+        const frag = document.createDocumentFragment();
+        const denom = Math.max(1, max);
+        for (const idx of state.alarmIndices) {
+          const mark = document.createElement('span');
+          mark.className = 'timeline-marker';
+          mark.style.left = `${(idx / denom) * 100}%`;
+          frag.appendChild(mark);
+        }
+        timelineMarkers.replaceChildren(frag);
+      }
     }
   };
 

@@ -10,6 +10,7 @@ import { buildInteriorArchitecture } from './interior-architecture';
 import { furnishRoom, type FurniturePlacement } from './interior-furniture';
 import { furnishingMaterial, monitorMaterial } from './interior-materials';
 import { buildContactShadows, buildInteriorServices } from './interior-details';
+import { computeRoomHeatmap, type HeatmapMode, type HeatmapReader } from './heatmap';
 
 export interface InstPick { mesh: THREE.Object3D; resolve: (i: number) => string }
 export interface FloorBuild {
@@ -18,9 +19,11 @@ export interface FloorBuild {
   pickRoots: THREE.Object3D[];
   shaftDoors: { setOpening(k: number): void; pickId: string }[];
   shaftStops: { x: number; z: number }[];
+  readonly materialized?: boolean;
   setActive(on: boolean, lighting?: boolean): void; applyState(id: string, state: AssetState): void;
   setRoomLabelsVisible(visible: boolean): void;
   setHighlightedRoom(roomId: string | null): void;
+  setHeatmap?(mode: HeatmapMode, reader: HeatmapReader): void;
   update(dt: number, time: number, env: PropEnv): void;
 }
 const TOP = 0.3;
@@ -393,6 +396,44 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
   roomHighlightEdge.renderOrder = 2;
   roomHighlight.add(roomHighlightFill, roomHighlightEdge);
   interior.add(roomHighlight);
+
+  const heatmapGroup = new THREE.Group();
+  heatmapGroup.name = 'interior-heatmap-overlay';
+  heatmapGroup.visible = false;
+  const heatmapMeshes = new Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>();
+  for (const room of plan.rooms) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x589779,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    });
+    const mesh = new THREE.Mesh(roomHighlightFillGeo, mat);
+    mesh.name = `heatmap-room-${room.id}`;
+    mesh.position.set((room.x0 + room.x1) / 2, TOP + 0.022, (room.z0 + room.z1) / 2);
+    mesh.scale.set(Math.max(0.2, room.x1 - room.x0), 1, Math.max(0.2, room.z1 - room.z0));
+    mesh.raycast = noopRaycast;
+    mesh.renderOrder = 1;
+    heatmapGroup.add(mesh);
+    heatmapMeshes.set(room.id, { mesh, mat });
+  }
+  interior.add(heatmapGroup);
+  function setHeatmap(mode: HeatmapMode, reader: HeatmapReader) {
+    if (mode === 'off') {
+      heatmapGroup.visible = false;
+      return;
+    }
+    heatmapGroup.visible = true;
+    for (const [roomId, entry] of heatmapMeshes) {
+      const sample = computeRoomHeatmap(mode, roomId, reader);
+      entry.mat.color.setHex(sample.color);
+      entry.mat.opacity = sample.opacity;
+    }
+  }
   let highlightedRoomId: string | null = null;
   function setHighlightedRoom(roomId: string | null) {
     const next = roomId && roomById.has(roomId) ? roomId : null;
@@ -477,5 +518,5 @@ export function buildFloor(b: BuildingCfg, floorIdx: number): FloorBuild {
     pools.forEach(light=>{light.visible=lighting;});
     updateLightPools();
   }
-  return {group,interior,assets,instPicks,pickRoots,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,setActive,setRoomLabelsVisible,setHighlightedRoom,applyState,update};
+  return {group,interior,assets,instPicks,pickRoots,shaftDoors:architecture.shaftDoors,shaftStops:architecture.shaftStops,materialized:true,setActive,setRoomLabelsVisible,setHighlightedRoom,setHeatmap,applyState,update};
 }

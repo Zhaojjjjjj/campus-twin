@@ -160,7 +160,10 @@ export class WsTwinSource extends RemoteSource {
     if (!command.ok) return { status: 'failed', reason: command.reason };
     if (command.value.type === 'alarm.drill') return this.injectAlarm(command.value.on);
     if (!this.active || !this.ws || this.ws.readyState !== WebSocket.OPEN) return { status: 'failed', reason: 'WebSocket 尚未连接，命令未发送' };
-    try { this.ws.send(JSON.stringify(command.value)); return { status: 'sent' }; }
+    try {
+      this.ws.send(JSON.stringify(command.value));
+      return command.value.commandId ? { status: 'sent', commandId: command.value.commandId } : { status: 'sent' };
+    }
     catch { this.setHealth('degraded', 'WebSocket 发送失败'); return { status: 'failed', reason: 'WebSocket 发送失败，结果未确认' }; }
   }
   private current(generation: number, socket?: WebSocket): boolean {
@@ -297,12 +300,31 @@ export class RestTwinSource extends RemoteSource {
     if (command.value.type === 'alarm.drill') return this.injectAlarm(command.value.on);
     if (!this.active) return { status: 'failed', reason: 'REST 数据源已停止，命令未发送' };
     const generation = this.generation;
+    const cmdId = command.value.commandId;
+    const readAck = cmdId
+      ? async (response: Response): Promise<unknown> => {
+          const ct = response.headers?.get?.('content-type') ?? '';
+          if (!ct.includes('application/json')) return undefined;
+          return response.json().catch(() => undefined);
+        }
+      : null;
     return this.request(`${this.baseUrl}/command`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command.value)
-    }, null, generation).then(result => {
+    }, readAck, generation).then(result => {
       if (!this.current(generation)) return { status: 'failed', reason: '数据源已停止，结果未确认' };
       if (!result.ok) { this.setHealth('degraded', result.reason); return { status: 'failed', reason: result.reason }; }
-      return { status: 'http-ok' };
+      if (cmdId && isRecord(result.value) && typeof result.value.acked === 'boolean') {
+        const assetId = 'id' in command.value ? command.value.id : undefined;
+        const reason = typeof result.value.reason === 'string' ? boundedReason(result.value.reason) : undefined;
+        this.emit({
+          kind: 'ack',
+          commandId: typeof result.value.commandId === 'string' ? result.value.commandId : cmdId,
+          ok: result.value.acked,
+          ...(reason ? { reason } : {}),
+          ...(assetId ? { assetId } : {})
+        });
+      }
+      return cmdId ? { status: 'http-ok', commandId: cmdId } : { status: 'http-ok' };
     });
   }
   private current(generation: number): boolean { return this.active && generation === this.generation; }

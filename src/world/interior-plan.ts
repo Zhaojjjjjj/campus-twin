@@ -54,6 +54,10 @@ export const FLOOR_PROGRAMS: Record<string, FloorProgram[]> = {
   ]
 };
 
+export function registerFloorPrograms(buildingId: string, programs: FloorProgram[]): void {
+  FLOOR_PROGRAMS[buildingId] = programs;
+}
+
 export function createInteriorPlan(b: BuildingCfg, floorIdx: number): InteriorPlan {
   const p = FLOOR_PROGRAMS[b.id]?.[floorIdx];
   if (!p) throw new Error(`Missing interior programme ${b.id}-${floorIdx + 1}`);

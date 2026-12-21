@@ -97,6 +97,19 @@ export function validateTwinEvent(input: unknown, internalContext = false): Vali
     case 'alarm':
       if (typeof input.on !== 'boolean') return fail('告警开关无效');
       return good({ kind: 'alarm', on: input.on, ...(internalContext && input.context === 'mock-drill' ? { context: 'mock-drill' as const } : {}) });
+    case 'ack': {
+      if (!text(input.commandId, 80)) return fail('指令回执编号无效');
+      if (typeof input.ok !== 'boolean') return fail('指令回执结果必须是布尔值');
+      if (has(input, 'reason') && input.reason !== undefined && !text(input.reason, 240)) return fail('指令回执原因无效');
+      if (has(input, 'assetId') && input.assetId !== undefined && !text(input.assetId, 160)) return fail('指令回执资产标识无效');
+      return good({
+        kind: 'ack',
+        commandId: input.commandId,
+        ok: input.ok,
+        ...(typeof input.reason === 'string' ? { reason: input.reason } : {}),
+        ...(typeof input.assetId === 'string' ? { assetId: input.assetId } : {})
+      });
+    }
     case 'log':
       return text(input.text, 1000) ? good({ kind: 'log', text: input.text }) : fail('日志长度或内容无效');
     default:
@@ -163,7 +176,13 @@ export function validateElevatorAsset(info: AssetInfo, tel: ElevatorTelemetry): 
 /** Also used on direct source.command calls, not just the UI/store path. */
 export function validateCommand(input: unknown, assets: ReadonlyMap<string, AssetInfo>): Validation<TwinCommand> {
   if (!isRecord(input)) return fail('命令必须是对象');
-  if (input.type === 'alarm.drill') return typeof input.on === 'boolean' ? good({ type: 'alarm.drill', on: input.on }) : fail('演练开关无效');
+  let commandId: string | undefined;
+  if (has(input, 'commandId') && input.commandId !== undefined) {
+    if (!text(input.commandId, 80)) return fail('命令事务编号无效');
+    commandId = input.commandId;
+  }
+  const withId = <T extends TwinCommand>(cmd: T): T => (commandId !== undefined ? { ...cmd, commandId } : cmd);
+  if (input.type === 'alarm.drill') return typeof input.on === 'boolean' ? good(withId({ type: 'alarm.drill', on: input.on })) : fail('演练开关无效');
   const commandTypes = {
     'light.toggle': 'light', 'door.toggle': 'door', 'hydrant.toggle': 'hydrant',
     'elevator.call': 'elevator', 'extinguisher.demo': 'fireExtinguisher',
@@ -177,7 +196,7 @@ export function validateCommand(input: unknown, assets: ReadonlyMap<string, Asse
   if (info.type !== commandTypes[type]) return fail('命令与资产类型不匹配');
   if (type === 'elevator.call') {
     if (!floor(input.floor) || input.floor > elevatorFloors(info)) return fail('召唤楼层超出注册范围');
-    return good({ type, id: input.id, floor: input.floor });
+    return good(withId({ type, id: input.id, floor: input.floor }));
   }
-  return good({ type, id: input.id });
+  return good(withId({ type, id: input.id }));
 }

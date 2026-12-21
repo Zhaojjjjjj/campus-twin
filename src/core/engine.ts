@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { tickTweens, tween, killTask, easeOut, type Task } from './tween';
+import { tickTweens, tween, killTask, easeOut, hasActiveTweens, type Task } from './tween';
 
 export interface Engine {
   scene: THREE.Scene;
@@ -11,16 +11,26 @@ export interface Engine {
   renderer: THREE.WebGLRenderer;
   hour: number;
   nightFactor: number;
+  readonly isIdle: boolean;
+  readonly renderCount: number;
+  readonly contextLost: boolean;
   setTimeOfDay(h: number): void;
   setInteriorLighting(on: boolean): void;
   flyTo(pos: THREE.Vector3, look: THREE.Vector3, dur?: number): void;
   cancelFly(): void;
+  /** Wake the demand-driven render loop for at least one settle window. */
+  requestRender(): void;
+  /** Declare whether a subsystem (e.g. alarm, elevator motion, demo) requires continuous frame ticks. */
+  setContinuous(key: string, active: boolean): void;
   onTick(cb: (dt: number, t: number) => void): () => void;
+  onContextLost(cb: () => void): () => void;
+  onContextRestored(cb: () => void): () => void;
   dispose(): void;
 }
 
 const DAY = new THREE.Color(0xeeeee5);
 const NIGHT = new THREE.Color(0x273a3c);
+const IDLE_GRACE_SECONDS = 0.45;
 const smooth = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
 export function createEngine(canvas: HTMLCanvasElement): Engine {
@@ -103,9 +113,69 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
   const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   let flyTask: Task | null = null;
   const ticks = new Set<(dt: number, t: number) => void>();
+  const continuous = new Set<string>();
+  const contextLostSubs = new Set<() => void>();
+  const contextRestoredSubs = new Set<() => void>();
   let indoor = false;
+  let disposed = false;
+  let paused = document.hidden;
+  let contextLost = false;
+  let loopActive = false;
+  let isIdle = false;
+  let dirty = true;
+  let idleElapsed = 0;
+  let renderCount = 0;
+
+  const clock = new THREE.Clock();
+  const stopLoop = () => {
+    if (!loopActive) return;
+    loopActive = false;
+    renderer.setAnimationLoop(null);
+  };
+  const renderFrame = () => {
+    if (disposed || contextLost) return;
+    const dt = Math.min(clock.getDelta(), 0.1);
+    const time = clock.elapsedTime;
+    const wasDirty = dirty;
+    dirty = false;
+    tickTweens(dt);
+    // 本帧快照：新增订阅下帧生效，已退订项即使在快照中也不再运行。
+    for (const cb of [...ticks]) if (ticks.has(cb)) cb(dt, time);
+    controls.update();
+    focusShadows();
+    renderer.render(scene, camera);
+    renderCount++;
+    if (wasDirty || dirty || hasActiveTweens() || continuous.size > 0 || controls.autoRotate) {
+      idleElapsed = 0;
+      isIdle = false;
+    } else {
+      idleElapsed += dt;
+      if (idleElapsed >= IDLE_GRACE_SECONDS) {
+        isIdle = true;
+        stopLoop();
+      }
+    }
+  };
+  const startLoop = () => {
+    if (disposed || paused || contextLost) return;
+    isIdle = false;
+    if (loopActive) return;
+    loopActive = true;
+    clock.getDelta();
+    renderer.setAnimationLoop(renderFrame);
+  };
+  const requestRender = () => {
+    if (disposed) return;
+    dirty = true;
+    idleElapsed = 0;
+    if (!paused && !contextLost) startLoop();
+  };
+
   const engine: Engine = {
     scene, camera, controls, renderer, hour: 10, nightFactor: 0,
+    get isIdle() { return isIdle; },
+    get renderCount() { return renderCount; },
+    get contextLost() { return contextLost; },
     setTimeOfDay(h) {
       const hour = ((h % 24) + 24) % 24;
       engine.hour = hour;
@@ -125,6 +195,7 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       if (scene.fog) scene.fog.color.copy(backdrop);
       groundMat.color.copy(backdrop);
       document.documentElement.dataset.sceneTime = night > 0.5 ? 'night' : 'day';
+      requestRender();
     },
     setInteriorLighting(on) {
       if (indoor === on) return;
@@ -139,6 +210,7 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
         controls.target.copy(look);
         controls.update();
         flyTask = null;
+        requestRender();
         return;
       }
       const from = camera.position.clone();
@@ -148,24 +220,44 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       flyTask = tween(duration, k => {
         camera.position.lerpVectors(from, to, k);
         controls.target.lerpVectors(target, nextTarget, k);
-      }, { ease: easeOut, done: () => { flyTask = null; } });
+      }, { ease: easeOut, done: () => { flyTask = null; requestRender(); } });
+      requestRender();
     },
     cancelFly() { killTask(flyTask); flyTask = null; },
+    requestRender,
+    setContinuous(key, active) {
+      if (active) {
+        const added = !continuous.has(key);
+        continuous.add(key);
+        if (added) requestRender();
+      } else {
+        continuous.delete(key);
+      }
+    },
     onTick(cb) {
       // 每次注册使用独立包装，同一个回调也能分别退订。
       const tick = (dt: number, t: number) => cb(dt, t);
       ticks.add(tick);
+      requestRender();
       return () => { ticks.delete(tick); };
     },
+    onContextLost(cb) { contextLostSubs.add(cb); return () => { contextLostSubs.delete(cb); }; },
+    onContextRestored(cb) { contextRestoredSubs.add(cb); return () => { contextRestoredSubs.delete(cb); }; },
     dispose() {
       if (disposed) return;
       disposed = true;
       stopLoop();
       engine.cancelFly();
       ticks.clear();
+      continuous.clear();
+      contextLostSubs.clear();
+      contextRestoredSubs.clear();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('resize', resize);
+      canvas.removeEventListener('webglcontextlost', onWebGLContextLost);
+      canvas.removeEventListener('webglcontextrestored', onWebGLContextRestored);
       controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('change', onControlChange);
       observer.disconnect();
       controls.dispose();
       ground.geometry.dispose();
@@ -178,8 +270,24 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       renderer.dispose();
     }
   };
-  const onControlStart = () => engine.cancelFly();
+  const onControlStart = () => { engine.cancelFly(); requestRender(); };
+  const onControlChange = () => requestRender();
   controls.addEventListener('start', onControlStart);
+  controls.addEventListener('change', onControlChange);
+
+  const onWebGLContextLost = (event: Event) => {
+    event.preventDefault();
+    contextLost = true;
+    stopLoop();
+    contextLostSubs.forEach(cb => cb());
+  };
+  const onWebGLContextRestored = () => {
+    contextLost = false;
+    requestRender();
+    contextRestoredSubs.forEach(cb => cb());
+  };
+  canvas.addEventListener('webglcontextlost', onWebGLContextLost);
+  canvas.addEventListener('webglcontextrestored', onWebGLContextRestored);
 
   // CSS 决定真实画布区域，侧栏和移动布局不再影响相机比例。
   const resize = () => {
@@ -188,6 +296,7 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
+    requestRender();
   };
   const observer = new ResizeObserver(resize);
   observer.observe(canvas.parentElement ?? canvas);
@@ -195,28 +304,6 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
   resize();
   engine.setTimeOfDay(10);
 
-  const clock = new THREE.Clock();
-  let disposed = false;
-  let paused = document.hidden;
-  const renderFrame = () => {
-    if (disposed) return;
-    const dt = Math.min(clock.getDelta(), 0.1);
-    const time = clock.elapsedTime;
-    tickTweens(dt);
-    // 本帧快照：新增订阅下帧生效，已退订项即使在快照中也不再运行。
-    for (const cb of [...ticks]) if (ticks.has(cb)) cb(dt, time);
-    controls.update();
-    focusShadows();
-    renderer.render(scene, camera);
-  };
-  const startLoop = () => {
-    if (disposed) return;
-    clock.getDelta();
-    renderer.setAnimationLoop(renderFrame);
-  };
-  const stopLoop = () => {
-    renderer.setAnimationLoop(null);
-  };
   const onVisibilityChange = () => {
     if (disposed) return;
     if (document.hidden) {
@@ -224,7 +311,7 @@ export function createEngine(canvas: HTMLCanvasElement): Engine {
       stopLoop();
     } else if (paused) {
       paused = false;
-      startLoop();
+      requestRender();
     }
   };
   document.addEventListener('visibilitychange', onVisibilityChange);

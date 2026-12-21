@@ -68,24 +68,38 @@ export interface ElevatorTelemetry {
 }
 
 export type TwinCommand =
-  | { type: 'light.toggle'; id: string }
-  | { type: 'door.toggle'; id: string }
-  | { type: 'elevator.call'; id: string; floor: number }
-  | { type: 'extinguisher.demo'; id: string }
-  | { type: 'smoke.test'; id: string }
-  | { type: 'cctv.sweep'; id: string }
-  | { type: 'hydrant.toggle'; id: string }
-  | { type: 'alarm.drill'; on: boolean };
+  | { type: 'light.toggle'; id: string; commandId?: string }
+  | { type: 'door.toggle'; id: string; commandId?: string }
+  | { type: 'elevator.call'; id: string; floor: number; commandId?: string }
+  | { type: 'extinguisher.demo'; id: string; commandId?: string }
+  | { type: 'smoke.test'; id: string; commandId?: string }
+  | { type: 'cctv.sweep'; id: string; commandId?: string }
+  | { type: 'hydrant.toggle'; id: string; commandId?: string }
+  | { type: 'alarm.drill'; on: boolean; commandId?: string };
 
 export type TwinEvent =
   | { kind: 'state'; id: string; state: Partial<AssetState> }
   | { kind: 'elevator'; tel: ElevatorTelemetry }
   | { kind: 'alarm'; on: boolean; context?: 'mock-drill' }
+  | { kind: 'ack'; commandId: string; ok: boolean; reason?: string; assetId?: string }
   | { kind: 'log'; text: string };
 
+export type CommandTxState = 'pending' | 'sent' | 'acked' | 'rejected' | 'timeout' | 'failed';
+
+export interface CommandTransaction {
+  commandId: string;
+  assetId?: string;
+  command: TwinCommand;
+  state: CommandTxState;
+  createdAtMs: number;
+  updatedAtMs: number;
+  reason?: string;
+}
+
 export interface CommandReceipt {
-  /** 仅说明模拟/传输结果，绝不代表设备执行 ACK。 */
+  /** 仅说明模拟/传输结果，绝不代表设备执行 ACK（除非事务状态转为 acked）。 */
   status: 'simulated' | 'sent' | 'http-ok' | 'failed';
+  commandId?: string;
   reason?: string;
 }
 

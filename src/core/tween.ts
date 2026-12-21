@@ -63,6 +63,13 @@ export function tickTweens(dt: number): void {
   }
 }
 
+export function hasActiveTweens(): boolean {
+  for (let i = 0; i < tasks.length; i++) {
+    if (!tasks[i].dead) return true;
+  }
+  return false;
+}
+
 /** 数值插值工具：在 update 回调里用 from + (to-from)*k */
 export function lerp(a: number, b: number, k: number): number {
   return a + (b - a) * k;

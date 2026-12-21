@@ -1,7 +1,12 @@
 import type { Engine } from '../src/core/engine';
+import type { SpatialCopilot } from '../src/core/copilot';
 import type { TwinStore } from '../src/data/store';
+import type { TimelineRecorder } from '../src/data/timeline';
+import type { CopilotOverlay } from '../src/ui/copilot';
 import type { SearchOverlay } from '../src/ui/search';
 import type { BuildingBuild } from '../src/world/building';
+import type { HeatmapMode } from '../src/world/heatmap';
+import type { CampusIR } from '../src/config/campus-ir';
 
 export interface TwinDebugContext {
   mode: 'campus' | 'building' | 'floor';
@@ -11,6 +16,8 @@ export interface TwinDebugContext {
   exploded: boolean;
   roomId: string;
   selectedId: string | null;
+  heatmapMode?: HeatmapMode;
+  timelineOpen?: boolean;
 }
 
 export interface TwinDebug {
@@ -18,6 +25,13 @@ export interface TwinDebug {
   engine: Engine;
   buildings: BuildingBuild[];
   search: SearchOverlay;
+  timeline?: TimelineRecorder;
+  copilot?: SpatialCopilot;
+  copilotOverlay?: CopilotOverlay;
+  readonly materializedFloors?: number;
+  setHeatmap?(mode: HeatmapMode): void;
+  toggleTimeline?(open?: boolean): void;
+  exportCampusIR?(): CampusIR;
   enterBuilding(id: string): void;
   enterFloor(idx: number): void;
   goCampus(): void;
