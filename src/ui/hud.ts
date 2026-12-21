@@ -568,10 +568,11 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     if (roomSelect.dataset.floor !== roomKey) {
       roomSelect.dataset.floor = roomKey;
       roomSelect.replaceChildren(new Option('楼层总览', ''));
-      if (curRooms) {
-        for (const room of curRooms) roomSelect.add(new Option(room.title, room.id));
-      } else if (cfg && curFloor !== undefined) {
-        for (const room of createInteriorPlan(cfg, curFloor).rooms) roomSelect.add(new Option(room.title, room.id));
+      const roomsList = curRooms
+        ?? (cfg && curFloor !== undefined ? createInteriorPlan(cfg, curFloor).rooms.map(r => ({ id: r.id, title: r.title })) : []);
+      if (roomsList.length) {
+        roomSelect.appendChild(document.createElement('hr'));
+        for (const room of roomsList) roomSelect.add(new Option(room.title, room.id));
       }
     }
     const title = curMode === 'campus' ? CAMPUS.name : curMode === 'floor' && programme ? `${floorLabel(curFloor!)} · ${programme.title}` : name;
