@@ -26,6 +26,7 @@ export interface BuildingBuild {
   applyState(id: string, s: AssetState): void;
   setHeatmap(mode: HeatmapMode, reader: HeatmapReader): void;
   getAssetWorldPosition(id: string): THREE.Vector3 | null;
+  rebuildFloor(floorIdx: number): FloorManifest | null;
   update(dt: number, t: number, env: { alarm: boolean; night: number }): void;
   setMode(mode: BuildingMode, activeFloor?: number): void;
   setExplodeTarget(k: number): void;
@@ -42,6 +43,7 @@ export function buildBuilding(cfg: BuildingCfg, options?: BuildingOptions): Buil
 
   const manifests: FloorManifest[] = [];
   const floors: FloorBuild[] = [];
+  const floorRebuilders: Array<() => FloorManifest> = [];
   const floorLabels: THREE.Sprite[] = [];
   const elevatorIds: string[] = [];
   const shaftDoorsByCab = new Map<string, Map<number, { setOpening(k: number): void }>>();
@@ -73,11 +75,21 @@ export function buildBuilding(cfg: BuildingCfg, options?: BuildingOptions): Buil
     wrapperGroup.userData.interiorPlan = manifest.plan;
     wrapperGroup.userData.program = manifest.plan.title;
 
-    const manifestAssets = manifest.assets.map(info => ({ info }));
+    let manifestAssets = manifest.assets.map(info => ({ info }));
     let real: FloorBuild | null = null;
     let pendingLabelsVisible = true;
     let pendingHighlightRoom: string | null = null;
     let pendingHeatmap: { mode: HeatmapMode; reader: HeatmapReader } | null = null;
+
+    const installLazyPlacementGetter = () => {
+      Object.defineProperty(wrapperGroup.userData, 'furniturePlacements', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return ensureMaterialized().group.userData.furniturePlacements;
+        }
+      });
+    };
 
     const ensureMaterialized = (): FloorBuild => {
       if (real) return real;
@@ -115,13 +127,7 @@ export function buildBuilding(cfg: BuildingCfg, options?: BuildingOptions): Buil
       return built;
     };
 
-    Object.defineProperty(wrapperGroup.userData, 'furniturePlacements', {
-      configurable: true,
-      enumerable: true,
-      get() {
-        return ensureMaterialized().group.userData.furniturePlacements;
-      }
-    });
+    installLazyPlacementGetter();
     const baseGetObjectByName = wrapperGroup.getObjectByName.bind(wrapperGroup);
     wrapperGroup.getObjectByName = (name: string) => {
       ensureMaterialized();
@@ -168,6 +174,36 @@ export function buildBuilding(cfg: BuildingCfg, options?: BuildingOptions): Buil
         if (real) real.update(dt, time, env);
       }
     };
+
+    floorRebuilders.push(() => {
+      const nextManifest = buildFloorManifest(cfg, f);
+      manifests[f] = nextManifest;
+      for (const [id, entry] of [...assetPositions.entries()]) {
+        if (entry.floorIdx === f) assetPositions.delete(id);
+      }
+      for (const [id, pos] of nextManifest.assetPositions) {
+        assetPositions.set(id, { floorIdx: f, x: pos.x, y: pos.y, z: pos.z });
+      }
+      manifestAssets = nextManifest.assets.map(info => ({ info }));
+      if (real) {
+        real.setActive(false);
+        wrapperGroup.remove(real.interior);
+        real = null;
+        materializedCount = Math.max(0, materializedCount - 1);
+      }
+      pendingHighlightRoom = null;
+      wrapperGroup.userData.interiorPlan = nextManifest.plan;
+      wrapperGroup.userData.program = nextManifest.plan.title;
+      installLazyPlacementGetter();
+      const expanded = mode === 'building' && explode > 0.01;
+      const shouldBeActive = expanded || (mode === 'floor' && f === activeFloor);
+      wrapperGroup.visible = shouldBeActive;
+      if (shouldBeActive) {
+        ensureMaterialized().setActive(true, !expanded);
+        lazyFloor.setRoomLabelsVisible(!expanded);
+      }
+      return nextManifest;
+    });
 
     floors.push(lazyFloor);
     group.add(wrapperGroup);
@@ -323,11 +359,16 @@ export function buildBuilding(cfg: BuildingCfg, options?: BuildingOptions): Buil
     visibility();
   }
 
+  function rebuildFloor(floorIdx: number): FloorManifest | null {
+    const fn = floorRebuilders[floorIdx];
+    return fn ? fn() : null;
+  }
+
   return {
     cfg, group, floors, manifests, elevatorIds, pickMeshes: facade.pickMeshes,
     get materializedFloorCount() { return materializedCount; },
     get isAnimating() { return checkAnimating(); },
-    applyState, setHeatmap, getAssetWorldPosition, update, setMode,
+    applyState, setHeatmap, getAssetWorldPosition, rebuildFloor, update, setMode,
     setExplodeTarget(k) { explodeTarget = Math.max(0, Math.min(1, k)); },
     setHighlighted(on) { facade.setHighlighted(on); },
     dispose() {

@@ -8,3 +8,7 @@ declare module 'node:path' {
 declare const process: {
   env: Record<string, string | undefined>;
 };
+interface Buffer extends Uint8Array {}
+declare const Buffer: {
+  from(data: string, encoding: 'base64'): Buffer;
+};

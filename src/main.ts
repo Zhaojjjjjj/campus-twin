@@ -21,7 +21,22 @@ import { renderDetail, type DetailButton } from './ui/detail';
 import { createSearchOverlay, type SearchRoomItem } from './ui/search';
 import { SpatialCopilot } from './core/copilot';
 import { createCopilotOverlay } from './ui/copilot';
-import type { InteriorPlan, PlannedRoom, RoomKind } from './world/interior-plan';
+import { createPhotoFloorOverlay } from './ui/photoFloor';
+import {
+  getFloorProgram,
+  isCustomFloorProgram,
+  resetFloorProgram,
+  setFloorProgram,
+  type FloorProgram,
+  type InteriorPlan,
+  type PlannedRoom,
+  type RoomKind
+} from './world/interior-plan';
+import {
+  loadSavedCustomFloors,
+  removeSavedCustomFloor,
+  saveCustomFloor
+} from './world/photo-floor';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const engine = (() => {
@@ -44,8 +59,16 @@ const ROOM_KIND_LABEL: Record<RoomKind, string> = {
 const STATUS_ORDER: Record<AssetState['status'], number> = {
   alarm: 0, warning: 1, offline: 2, online: 3, unknown: 4
 };
+// Restore any custom floor layouts saved locally by the user before constructing building manifests.
+for (const [key, savedProgram] of loadSavedCustomFloors(CAMPUS.buildings)) {
+  const [buildingId, floorStr] = key.split(':');
+  const floorIdx = Number(floorStr);
+  if (buildingId && Number.isInteger(floorIdx)) setFloorProgram(buildingId, floorIdx, savedProgram);
+}
+
 const allRooms: SearchRoomItem[] = [];
 const handles = new Map<string, PropHandle>();
+const floorStateUnsubscribers = new Map<string, Array<() => void>>();
 const wireMaterializedFloor = (floor: FloorBuild) => {
   for (const asset of floor.assets) {
     if (asset.handle) handles.set(asset.info.id, asset.handle);
@@ -59,29 +82,49 @@ const buildings: BuildingBuild[] = CAMPUS.buildings.map(cfg =>
   buildBuilding(cfg, { onFloorMaterialized: (_idx, floor) => wireMaterializedFloor(floor) })
 );
 let activeReplayFrame: TimelineFrame | null = null;
+
+function rebuildAllRoomsIndex() {
+  allRooms.length = 0;
+  for (const building of buildings) {
+    building.manifests.forEach((manifest, floorIdx) => {
+      for (const room of manifest.plan.rooms) {
+        allRooms.push({
+          id: room.id,
+          title: room.title,
+          kind: room.kind,
+          buildingId: building.cfg.id,
+          buildingName: building.cfg.name,
+          floorIdx
+        });
+      }
+    });
+  }
+}
+
+function registerFloorAssets(building: BuildingBuild, floorIdx: number) {
+  const key = `${building.cfg.id}:${floorIdx}`;
+  const prevUnsubs = floorStateUnsubscribers.get(key);
+  if (prevUnsubs) {
+    for (const off of prevUnsubs) off();
+  }
+  const unsubs: Array<() => void> = [];
+  const manifest = building.manifests[floorIdx];
+  for (const info of manifest.assets) {
+    store.register(info);
+    unsubs.push(store.on(info.id, state => {
+      if (activeReplayFrame) return;
+      building.applyState(info.id, state);
+      if (building.group.visible && building.floors[floorIdx]?.materialized) engine.requestRender();
+    }));
+  }
+  floorStateUnsubscribers.set(key, unsubs);
+}
+
 for (const building of buildings) {
   engine.scene.add(building.group);
-  building.manifests.forEach((manifest, floorIdx) => {
-    for (const room of manifest.plan.rooms) {
-      allRooms.push({
-        id: room.id,
-        title: room.title,
-        kind: room.kind,
-        buildingId: building.cfg.id,
-        buildingName: building.cfg.name,
-        floorIdx
-      });
-    }
-    for (const info of manifest.assets) {
-      store.register(info);
-      store.on(info.id, state => {
-        if (activeReplayFrame) return;
-        building.applyState(info.id, state);
-        if (building.group.visible && building.floors[floorIdx]?.materialized) engine.requestRender();
-      });
-    }
-  });
+  building.manifests.forEach((_manifest, floorIdx) => registerFloorAssets(building, floorIdx));
 }
+rebuildAllRoomsIndex();
 
 let mode: 'campus' | 'building' | 'floor' = 'campus';
 let currentBuilding: BuildingBuild | null = null;
@@ -175,6 +218,7 @@ const hud = createHud(uiRoot, {
   onTimelinePlay: playing => timeline.setPlaying(playing),
   onTimelineLive: () => timeline.exitReplay(),
   onCopilot: () => copilotOverlay.toggle(),
+  onPhotoFloor: () => photoFloorOverlay.toggle(),
   onAlarmBeacon: assetId => navigateToAsset(assetId, true),
   onStatClick: handleStatClick,
   onLogTarget: handleLogTarget,
@@ -182,7 +226,7 @@ const hud = createHud(uiRoot, {
     showAssetDetail(id);
     hud.closeNav();
   },
-  onNavOpen: () => { search.close(false); copilotOverlay.close(false); }
+  onNavOpen: () => { search.close(false); copilotOverlay.close(false); photoFloorOverlay.close(false); }
 });
 const search = createSearchOverlay(uiRoot, {
   getRooms: () => allRooms,
@@ -270,7 +314,64 @@ const copilot = new SpatialCopilot({
   exitReplay: () => timeline.exitReplay()
 });
 const copilotOverlay = createCopilotOverlay(uiRoot, copilot, {
-  onOpenChange: open => { if (open) { hud.closeNav(); search.close(false); } }
+  onOpenChange: open => { if (open) { hud.closeNav(); search.close(false); photoFloorOverlay.close(false); } }
+});
+
+function applyDynamicFloorProgram(buildingId: string, floorIdx: number, program: FloorProgram | null) {
+  const building = buildings.find(b => b.cfg.id === buildingId);
+  if (!building || floorIdx < 0 || floorIdx >= building.cfg.floors) return;
+  if (program) {
+    setFloorProgram(buildingId, floorIdx, program);
+    saveCustomFloor(buildingId, floorIdx, program);
+  } else {
+    resetFloorProgram(buildingId, floorIdx);
+    removeSavedCustomFloor(buildingId, floorIdx);
+  }
+  clearRoomFocus();
+  clearSelection();
+  const removedIds = store.unregisterFloor(buildingId, floorIdx);
+  for (const id of removedIds) handles.delete(id);
+  building.rebuildFloor(floorIdx);
+  registerFloorAssets(building, floorIdx);
+  rebuildAllRoomsIndex();
+  if (source instanceof MockTwinSource) source.syncAssets();
+  syncScene();
+  refreshStats();
+  refreshHeatmap();
+  engine.requestRender();
+  hud.pushLog(program
+    ? `已根据照片实时生成 ${buildingId}座 ${floorLabel(floorIdx)}：${program.title}`
+    : `已还原 ${buildingId}座 ${floorLabel(floorIdx)} 出厂默认布局`);
+}
+
+function downloadCampusIRJson() {
+  const ir = exportCampusIR(CAMPUS, undefined, sourceConfig);
+  const blob = new Blob([JSON.stringify(ir, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `campus-ir-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  hud.pushLog('已导出当前园区 Campus IR JSON 配置文件');
+}
+
+const photoFloorOverlay = createPhotoFloorOverlay(uiRoot, {
+  getContext() {
+    if (mode !== 'floor' || !currentBuilding || currentFloor < 0) return null;
+    const currentProgram = getFloorProgram(currentBuilding.cfg.id, currentFloor);
+    if (!currentProgram) return null;
+    return {
+      building: currentBuilding.cfg,
+      floorIdx: currentFloor,
+      currentProgram,
+      isCustom: isCustomFloorProgram(currentBuilding.cfg.id, currentFloor)
+    };
+  },
+  onApply: (buildingId, floorIdx, program) => applyDynamicFloorProgram(buildingId, floorIdx, program),
+  onReset: (buildingId, floorIdx) => applyDynamicFloorProgram(buildingId, floorIdx, null),
+  onExportIR: downloadCampusIRJson,
+  onOpenChange: open => { if (open) { hud.closeNav(); search.close(false); copilotOverlay.close(false); } }
 });
 
 const stopContextLost = engine.onContextLost(() => {
@@ -481,6 +582,7 @@ function enterFloor(index: number) {
 }
 function goBuildingLevel() {
   if (!currentBuilding) return;
+  photoFloorOverlay.close(false);
   clearRoomFocus();
   clearSelection();
   mode = 'building';
@@ -493,6 +595,7 @@ function goBuildingLevel() {
   syncHash();
 }
 function goCampus() {
+  photoFloorOverlay.close(false);
   clearRoomFocus();
   clearSelection();
   currentBuilding?.setMode('campus');
@@ -741,7 +844,8 @@ const onKeyDown = (event: KeyboardEvent) => {
     return;
   }
   if (event.key === 'Escape') {
-    if (copilotOverlay.isOpen) copilotOverlay.close(true);
+    if (photoFloorOverlay.isOpen) photoFloorOverlay.close(true);
+    else if (copilotOverlay.isOpen) copilotOverlay.close(true);
     else if (search.isOpen) search.close(true);
     else if (selectedId) clearSelection();
     else if (mode === 'floor' && currentRoom) exitRoomFocus();
@@ -942,6 +1046,9 @@ function dispose() {
   timeline.dispose();
   search.dispose();
   copilotOverlay.dispose();
+  photoFloorOverlay.dispose();
+  for (const unsubs of floorStateUnsubscribers.values()) for (const off of unsubs) off();
+  floorStateUnsubscribers.clear();
   canvasResizeObserver?.disconnect();
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('scroll', updateCanvasRect);
@@ -956,6 +1063,7 @@ function dispose() {
 (window as unknown as Record<string, unknown>).__twin = {
   store, engine, buildings, enterBuilding, enterFloor, goCampus, showAssetDetail,
   focusRoom, exitRoomFocus, resetView, search, timeline, copilot, copilotOverlay,
+  photoFloorOverlay, applyDynamicFloorProgram,
   setHeatmap: setHeatmapMode, toggleTimeline,
   exportCampusIR: () => exportCampusIR(CAMPUS, undefined, sourceConfig),
   validateCampusIR, compileCampusIR, applyCampusIR,

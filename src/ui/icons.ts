@@ -4,7 +4,7 @@ export type IconName =
   | 'plus' | 'minus' | 'sun' | 'moon' | 'layers' | 'shield' | 'data' | 'pin'
   | 'check' | 'clock' | 'warning' | 'desk' | 'light' | 'extinguisher' | 'smoke'
   | 'hydrant' | 'alarm' | 'exit' | 'door' | 'elevator' | 'cctv' | 'sensor'
-  | 'search' | 'focus' | 'heatmap' | 'history' | 'spark' | 'play' | 'pause';
+  | 'search' | 'focus' | 'heatmap' | 'history' | 'spark' | 'play' | 'pause' | 'camera';
 
 const paths: Record<IconName, string> = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
@@ -42,7 +42,8 @@ const paths: Record<IconName, string> = {
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
   spark: '<path d="M12 3 14.2 9.8 21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3Z"/>',
   play: '<path d="M8 5v14l11-7-11-7Z"/>',
-  pause: '<path d="M8 5v14M16 5v14"/>'
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  camera: '<path d="M4 8a2 2 0 0 1 2-2h2.4l1.4-2h4.4l1.4 2H18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z"/><circle cx="12" cy="13" r="3.5"/>'
 };
 
 export function icon(name: IconName): string {

@@ -62,6 +62,7 @@ export interface HudCallbacks {
   onTimelinePlay?(playing: boolean): void;
   onTimelineLive?(): void;
   onCopilot?(): void;
+  onPhotoFloor?(): void;
   onAlarmBeacon?(assetId: string): void;
   onStatClick?(label: string): void;
   onLogTarget?(target: HudLogTarget): void;
@@ -183,7 +184,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
         <h1 id="scene-title">${escapeHtml(CAMPUS.name)}</h1>
         <p class="scene-subtitle" id="scene-subtitle"></p>
         <div class="banner" id="alarm-banner" role="status" hidden>${icon('warning')}<div><strong>消防演练进行中</strong><p id="alarm-description">本地模拟：疏散指示与报警按钮进入报警态，电梯返回 1F。可手动结束演练。</p></div></div>
-        <div class="room-view" id="room-view" hidden><label for="room-select">室内近景</label><select id="room-select" aria-label="房间近景"><option value="">楼层总览</option></select><button type="button" id="btn-room-exit" class="room-exit-btn" aria-label="退出房间近景，返回楼层总览" title="返回楼层总览 (Esc)" hidden>整层</button></div>
+        <div class="room-view" id="room-view" hidden><label for="room-select">室内近景</label><select id="room-select" aria-label="房间近景"><option value="">楼层总览</option></select><button type="button" id="btn-room-exit" class="room-exit-btn" aria-label="退出房间近景，返回楼层总览" title="返回楼层总览 (Esc)" hidden>整层</button><button type="button" id="btn-photo-floor" class="room-photo-btn" aria-label="拍照生成本层" title="拍摄或上传实景照片，生成本层 3D 布局" hidden>${icon('camera')}<span>拍照生成</span></button></div>
       </section>
       <div class="view-tools" role="toolbar" aria-label="视角工具">
         <div class="view-switch">
@@ -243,6 +244,7 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const roomView = $('room-view');
   const roomSelect = $<HTMLSelectElement>('room-select');
   const roomExitButton = $<HTMLButtonElement>('btn-room-exit');
+  const photoFloorButton = $<HTMLButtonElement>('btn-photo-floor');
   const roomPanel = $('room-panel');
   const roomPanelTitle = $('room-panel-title');
   const roomPanelMeta = $('room-panel-meta');
@@ -328,6 +330,11 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
   const beaconNodes = new Map<string, HTMLButtonElement>();
   roomSelect.addEventListener('change', () => cb.onRoom?.(roomSelect.value));
   roomExitButton.addEventListener('click', () => cb.onRoom?.(''));
+  photoFloorButton.hidden = !cb.onPhotoFloor;
+  photoFloorButton.addEventListener('click', () => {
+    setNavOpen(false);
+    cb.onPhotoFloor?.();
+  });
   roomPanelExitButton.addEventListener('click', () => {
     setNavOpen(false);
     cb.onRoom?.('');
@@ -564,12 +571,12 @@ export function createHud(root: HTMLElement, cb: HudCallbacks): Hud {
     updateLabels();
     const programme = curBld && curFloor !== undefined ? FLOOR_PROGRAMS[curBld]?.[curFloor] : undefined;
     roomView.hidden = curMode !== 'floor' || !cb.onRoom;
-    const roomKey = `${curBld}:${curFloor}`;
+    const roomsList = curRooms
+      ?? (cfg && curFloor !== undefined ? createInteriorPlan(cfg, curFloor).rooms.map(r => ({ id: r.id, title: r.title })) : []);
+    const roomKey = `${curBld}:${curFloor}:${roomsList.map(r => `${r.id}=${r.title}`).join('|')}`;
     if (roomSelect.dataset.floor !== roomKey) {
       roomSelect.dataset.floor = roomKey;
       roomSelect.replaceChildren(new Option('楼层总览', ''));
-      const roomsList = curRooms
-        ?? (cfg && curFloor !== undefined ? createInteriorPlan(cfg, curFloor).rooms.map(r => ({ id: r.id, title: r.title })) : []);
       if (roomsList.length) {
         roomSelect.appendChild(document.createElement('hr'));
         for (const room of roomsList) roomSelect.add(new Option(room.title, room.id));

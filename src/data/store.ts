@@ -255,6 +255,34 @@ export class TwinStore {
     if (initial) this.setState(info.id, initial);
   }
 
+  /** Atomically unregister all non-elevator assets on a floor before dynamically rebuilding that floor. */
+  unregisterFloor(buildingId: string, floorIdx: number): string[] {
+    const key = this.floorKey(buildingId, floorIdx);
+    const ids = [...(this.byFloor.get(key) ?? [])];
+    const removed: string[] = [];
+    for (const id of ids) {
+      const info = this.assets.get(id);
+      if (!info || info.type === 'elevator') continue;
+      this.removeFromIndexes(info);
+      this.assets.delete(id);
+      this.states.delete(id);
+      this.freshness.delete(id);
+      this.sensorReadings.delete(id);
+      this.listeners.delete(id);
+      const timer = this.staleTimers.get(id);
+      if (timer !== undefined) clearTimeout(timer);
+      this.staleTimers.delete(id);
+      const pending = this.pendingCommands.get(id);
+      if (pending) {
+        this.pendingCommands.delete(id);
+        pending.cancel();
+      }
+      removed.push(id);
+    }
+    if (removed.length) this.notifyStats();
+    return removed;
+  }
+
   private floorKey(buildingId: string, floorIdx: number): string {
     return `${buildingId}:${floorIdx}`;
   }

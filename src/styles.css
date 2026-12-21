@@ -601,9 +601,11 @@ svg { display: block; flex-shrink: 0; }
 @keyframes fade-enter { from { opacity: 0; } to { opacity: 1; } }
 @keyframes drawer-enter { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: translateX(0); } }
 
-@media (max-width: 1100px) {
+@media (max-width: 1360px) {
   .topbar { grid-template-columns: minmax(0, 1fr) auto; }
   .topbar-context { display: none; }
+}
+@media (max-width: 1100px) {
   .perspective-text { display: none; }
   .scene-heading h1 { font-size: 28px; }
   .help { font-size: 10px; }
@@ -736,7 +738,7 @@ html[data-scene-time='night'] .scene-heading .crumb-separator { color: oklch(0.7
 html[data-scene-time='night'] .scene-heading .crumb-item:hover { background: oklch(0.34 0.025 165); }
 
 /* P1 / P3：热力图、告警穿透信标、4D 时间轴与空间指令助手 */
-.tool-trigger { display: inline-flex; align-items: center; gap: 5px; }
+.tool-trigger { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0; }
 .tool-trigger.active { background: var(--surface-selected); border-color: var(--accent); color: var(--accent); }
 
 .alarm-beacons { position: fixed; inset: 0; pointer-events: none; z-index: 12; }
@@ -804,8 +806,8 @@ html[data-scene-time='night'] .scene-heading .crumb-item:hover { background: okl
 .timeline-live { padding: 4px 9px; font-size: 12px; flex: 0 0 auto; }
 
 .copilot-panel {
-  position: fixed; top: calc(var(--header-h) + 16px); right: var(--canvas-gap);
-  bottom: calc(var(--footer-h) + 74px); z-index: 26;
+  position: fixed; top: calc(var(--header-h) + 78px); right: var(--canvas-gap);
+  bottom: calc(var(--footer-h) + 16px); z-index: 26;
   width: min(370px, calc(100vw - 24px)); display: flex; flex-direction: column;
   border-radius: var(--radius-md); border: 1px solid var(--line);
   background: var(--surface); box-shadow: var(--shadow); overflow: hidden;
@@ -866,4 +868,116 @@ html[data-scene-time='night'] .scene-heading .crumb-item:hover { background: okl
 }
 @media (max-width: 420px) {
   #btn-heatmap, #btn-timeline { display: none; }
+  .room-photo-btn span { display: none; }
+  .room-photo-btn { padding: 4px 7px; }
+}
+
+/* Photo-to-Floor trigger & drawer */
+.room-photo-btn {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  min-height: 28px; padding: 3px 9px; margin-left: 2px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface-selected); color: var(--accent);
+  font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.room-photo-btn .ui-icon { width: 14px; height: 14px; }
+.room-photo-btn:hover { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+
+.photo-floor-panel {
+  position: fixed; top: calc(var(--header-h) + 78px); right: var(--canvas-gap);
+  bottom: calc(var(--footer-h) + 16px); z-index: 29;
+  width: min(412px, calc(100vw - 24px)); display: flex; flex-direction: column;
+  border-radius: var(--radius-md); border: 1px solid var(--line-strong);
+  background: var(--surface); box-shadow: 0 16px 36px oklch(0.22 0.025 155 / 0.14);
+  overflow: hidden; pointer-events: auto; animation: panel-enter 160ms var(--ease-enter);
+}
+.photo-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 14px; border-bottom: 1px solid var(--line);
+}
+.photo-title { display: flex; align-items: center; gap: 8px; color: var(--accent); min-width: 0; }
+.photo-title strong { display: block; font-size: 14px; color: var(--text); }
+.photo-title span { display: block; font-size: 11px; color: var(--text-dim); }
+.photo-body {
+  flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 12px;
+}
+.photo-dropzone {
+  border: 1.5px dashed var(--line-strong); border-radius: var(--radius-md);
+  background: var(--surface-hover); padding: 10px;
+  transition: border-color var(--motion) var(--ease-out), background-color var(--motion) var(--ease-out);
+}
+.photo-dropzone.is-dragover { border-color: var(--accent); background: var(--surface-selected); }
+.photo-upload-label {
+  display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--accent);
+}
+.photo-upload-label .ui-icon { width: 22px; height: 22px; flex-shrink: 0; }
+.photo-upload-label strong { display: block; font-size: 12.5px; color: var(--text); }
+.photo-upload-label small { display: block; font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+.photo-thumbs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+.photo-thumb { position: relative; aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); background: var(--canvas); }
+.photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-thumb-remove {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px;
+  border-radius: 50%; background: oklch(0.2 0.02 155 / 0.72); color: #fff;
+  font-size: 13px; line-height: 1; display: flex; align-items: center; justify-content: center;
+}
+.photo-status {
+  margin: 0; padding: 7px 10px; border-radius: var(--radius-sm);
+  background: var(--surface-selected); color: var(--accent);
+  font-size: 11.5px; line-height: 1.45;
+}
+.photo-section { display: flex; flex-direction: column; gap: 6px; }
+.photo-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.photo-section-head h3 { font-size: 12px; font-weight: 600; color: var(--text); }
+.photo-hint { font-size: 11px; color: var(--text-dim); }
+.photo-mini-btn {
+  padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--accent); font-size: 11px; font-weight: 500;
+}
+.photo-mini-btn:hover { background: var(--surface-selected); border-color: var(--accent); }
+.photo-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--text-dim); }
+.photo-input {
+  width: 100%; min-height: 32px; padding: 5px 9px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); font-size: 12px;
+}
+.photo-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.photo-palette { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.photo-swatch {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 5px 4px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); font-size: 11px; color: var(--text-dim); cursor: pointer;
+}
+.photo-swatch input[type='color'] {
+  width: 28px; height: 22px; padding: 0; border: 1px solid var(--line-strong);
+  border-radius: 4px; background: transparent; cursor: pointer;
+}
+.photo-rooms { display: flex; flex-direction: column; gap: 6px; }
+.photo-room-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.05fr) 54px 28px; gap: 5px; align-items: center; }
+.photo-room-row .photo-room-kind { width: 100%; min-width: 0; }
+.photo-room-weight { padding-inline: 5px; text-align: center; }
+.photo-room-del { width: 28px; min-width: 28px; min-height: 28px; color: var(--text-dim); }
+.photo-room-del .ui-icon { width: 14px; height: 14px; }
+.photo-room-del:hover:not(:disabled) { color: var(--warning); }
+.photo-api-details {
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 8px 10px; background: var(--surface-hover); font-size: 11.5px;
+}
+.photo-api-details summary { cursor: pointer; color: var(--text-dim); font-weight: 500; }
+.photo-api-grid { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.photo-api-actions { display: flex; gap: 6px; }
+.photo-api-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 12px; }
+.photo-foot {
+  display: grid; grid-template-columns: 1.2fr auto auto; gap: 6px;
+  padding: 10px 14px; border-top: 1px solid var(--line); background: var(--surface);
+}
+.photo-foot .btn { min-height: 36px; padding: 6px 10px; font-size: 12px; }
+
+@media (max-width: 820px) {
+  .photo-floor-panel { left: 12px; right: 12px; width: auto; bottom: calc(var(--footer-h) + 12px); }
+}
+@media (max-height: 460px) and (max-width: 820px) {
+  .room-photo-btn span { display: none; }
+  .room-photo-btn { padding: 2px 6px; min-height: 26px; }
 }

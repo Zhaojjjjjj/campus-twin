@@ -54,8 +54,49 @@ export const FLOOR_PROGRAMS: Record<string, FloorProgram[]> = {
   ]
 };
 
+const cloneProgram = (p: FloorProgram): FloorProgram => ({
+  title: p.title,
+  brief: p.brief,
+  palette: { ...p.palette },
+  spine: p.spine,
+  north: p.north.map(item => ({ ...item })),
+  south: p.south.map(item => ({ ...item })),
+  ...(p.anchor ? { anchor: { ...p.anchor } } : {})
+});
+
+const DEFAULT_FLOOR_PROGRAMS: Record<string, FloorProgram[]> = Object.fromEntries(
+  Object.entries(FLOOR_PROGRAMS).map(([k, list]) => [k, list.map(cloneProgram)])
+);
+const customFloorKeys = new Set<string>();
+
 export function registerFloorPrograms(buildingId: string, programs: FloorProgram[]): void {
-  FLOOR_PROGRAMS[buildingId] = programs;
+  FLOOR_PROGRAMS[buildingId] = programs.map(cloneProgram);
+}
+
+export function getFloorProgram(buildingId: string, floorIdx: number): FloorProgram | undefined {
+  const p = FLOOR_PROGRAMS[buildingId]?.[floorIdx];
+  return p ? cloneProgram(p) : undefined;
+}
+
+export function setFloorProgram(buildingId: string, floorIdx: number, program: FloorProgram): boolean {
+  const list = FLOOR_PROGRAMS[buildingId];
+  if (!list || !Number.isInteger(floorIdx) || floorIdx < 0 || floorIdx >= list.length) return false;
+  list[floorIdx] = cloneProgram(program);
+  customFloorKeys.add(`${buildingId}:${floorIdx}`);
+  return true;
+}
+
+export function resetFloorProgram(buildingId: string, floorIdx: number): boolean {
+  const def = DEFAULT_FLOOR_PROGRAMS[buildingId]?.[floorIdx];
+  const list = FLOOR_PROGRAMS[buildingId];
+  if (!def || !list) return false;
+  list[floorIdx] = cloneProgram(def);
+  customFloorKeys.delete(`${buildingId}:${floorIdx}`);
+  return true;
+}
+
+export function isCustomFloorProgram(buildingId: string, floorIdx: number): boolean {
+  return customFloorKeys.has(`${buildingId}:${floorIdx}`);
 }
 
 export function createInteriorPlan(b: BuildingCfg, floorIdx: number): InteriorPlan {

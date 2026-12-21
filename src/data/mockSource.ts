@@ -108,6 +108,35 @@ export class MockTwinSource implements TwinSource {
     this.setHealth('connected');
   }
 
+  /** Rescan store.assets after a dynamic floor rebuild so newly added assets receive live simulated state. */
+  syncAssets(): void {
+    if (!this.running) return;
+    const prevElev = new Map(this.elevators.map(e => [e.id, e]));
+    this.elevators = [];
+    this.lights = [];
+    this.desks = [];
+    this.sensors = [];
+    const activeIds = new Set<string>();
+    for (const info of store.assets.values()) {
+      activeIds.add(info.id);
+      if (info.type === 'elevator') this.elevators.push(prevElev.get(info.id) ?? this.initElevator(info));
+      else if (info.type === 'light') this.lights.push(info);
+      else if (info.type === 'desk') this.desks.push(info);
+      else if (info.type === 'sensor') this.sensors.push(info);
+      if (this.initialized.has(info.id) && store.getState(info.id)) continue;
+      this.initialized.add(info.id);
+      const initial: Partial<AssetState> = { status: 'online' };
+      if (info.type === 'light') initial.on = true;
+      else if (info.type === 'desk') initial.occupied = Math.random() < 0.55;
+      else if (info.type === 'door' || info.type === 'hydrant') initial.open = false;
+      else if (info.type === 'sensor') initial.metrics = { 温度: 23.5, 湿度: 52, CO2: 480 };
+      this.write(info.id, initial);
+    }
+    for (const id of [...this.initialized]) {
+      if (!activeIds.has(id)) this.initialized.delete(id);
+    }
+  }
+
   stop(): void {
     if (!this.running) return;
     this.running = false;

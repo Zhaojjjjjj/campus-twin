@@ -3,8 +3,10 @@ import type { SpatialCopilot } from '../src/core/copilot';
 import type { TwinStore } from '../src/data/store';
 import type { TimelineRecorder } from '../src/data/timeline';
 import type { CopilotOverlay } from '../src/ui/copilot';
+import type { PhotoFloorOverlay } from '../src/ui/photoFloor';
 import type { SearchOverlay } from '../src/ui/search';
 import type { BuildingBuild } from '../src/world/building';
+import type { FloorProgram } from '../src/world/interior-plan';
 import type { HeatmapMode } from '../src/world/heatmap';
 import type { CampusIR } from '../src/config/campus-ir';
 
@@ -28,6 +30,8 @@ export interface TwinDebug {
   timeline?: TimelineRecorder;
   copilot?: SpatialCopilot;
   copilotOverlay?: CopilotOverlay;
+  photoFloorOverlay?: PhotoFloorOverlay;
+  applyDynamicFloorProgram?(buildingId: string, floorIdx: number, program: FloorProgram | null): void;
   readonly materializedFloors?: number;
   setHeatmap?(mode: HeatmapMode): void;
   toggleTimeline?(open?: boolean): void;
